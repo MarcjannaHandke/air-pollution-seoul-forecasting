@@ -32,7 +32,4 @@ online:
   n_models: 3                    # trees in River's adaptive random forest
   warmup_start: "2018-10-01 00:00"
 
-anomaly:
-  contamination: 0.01            # share of hours flagged as anomalous
-
 alert_level: 35                  # PM2.5 above the "Normal" band (µg/m³) = "Bad" or worse

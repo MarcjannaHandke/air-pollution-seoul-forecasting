@@ -14,7 +14,6 @@ MODEL_NAMES = {
 }
 BAND_COLORS = {"Good": "#86b6ef", "Normal": "#3987e5", "Bad": "#1c5cab", "Very bad": "#0d366b"}  # one blue ramp
 ALERT = "#ec835a"
-CRITICAL = "#d03b3b"
 MUTED = "#898781"
 GRID = "#e1e0d9"
 SURFACE = "#fcfcfb"

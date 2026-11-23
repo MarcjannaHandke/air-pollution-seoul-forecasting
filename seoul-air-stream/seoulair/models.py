@@ -1,10 +1,15 @@
 """All models. Forecasts are made in log(1 + PM2.5) space; np.expm1 turns them back into µg/m³.
 
+
+We train a LightGBM is a gradient boosting ensemble of decision trees (supposed to be very strong)
+--> for this problem tabular feature engeneering is needed, therefore a model that can handle mixed features,
+missing values and can provide feature-importance is especially good. That is why teh LightGBM fits.
+
+
   baselines   persistence (no change) and seasonal naive (same hour yesterday)
   LightGBM    gradient boosting on the feature table, one model per horizon
   GRU         recurrent neural network over the last 48 h of every station
   Online      River adaptive random forest that learns from every new reading (+ ADWIN drift detector)
-  IForest     Isolation Forest on the anomaly features (sensor-fault detector)
 """
 
 import math
@@ -14,7 +19,6 @@ import numpy as np
 import pandas as pd
 import torch
 from river import drift, forest
-from sklearn.ensemble import IsolationForest
 from torch import nn
 
 # ----------------------------------------------------------------------------- baselines
@@ -185,24 +189,3 @@ class OnlineForecaster:
                     if self.adwin[h].drift_detected:
                         self.drifts.append((t, h))
         self.pending.pop(t - pd.Timedelta(hours=max(self.horizons)), None)
-
-
-# ----------------------------------------------------------------------------- fault detector
-def anomaly_inputs(af):
-    return [c for c in af.columns if c.endswith(("_level", "_nb_dev", "_jump", "_flat6"))]
-
-
-def train_iforest(train, val, cfg):
-    """Isolation Forest on hours without obvious problems; threshold = top 1 % of validation scores."""
-    cols = anomaly_inputs(train)
-    ok = train[~train["rule_flag"] & train["PM25_level"].notna()].sample(300000, random_state=cfg["seed"])
-    fill = ok[cols].median()
-    model = IsolationForest(n_estimators=200, random_state=cfg["seed"], n_jobs=-1).fit(ok[cols].fillna(fill))
-    bundle = {"model": model, "cols": cols, "fill": fill}
-    bundle["threshold"] = float(np.quantile(iforest_score(bundle, val), 1 - cfg["anomaly"]["contamination"]))
-    return bundle
-
-
-def iforest_score(bundle, af):
-    """Higher = more unusual."""
-    return -bundle["model"].score_samples(af[bundle["cols"]].fillna(bundle["fill"]))

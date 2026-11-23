@@ -59,7 +59,7 @@ def load_raw():
 
 
 def clean(df):
-    """Full hourly grid; invalid readings become NaN; status codes become fault labels.
+    """Full hourly grid; invalid readings (negative, or flagged by the instrument status code) become NaN.
 
     Output columns per pollutant p: raw_p (as published) and p (clean: NaN if negative or status != 0).
     fault_code = largest status code of the hour (0 = normal), fault = fault_code > 0.

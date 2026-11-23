@@ -1,4 +1,4 @@
-"""Features for forecasting and for fault detection.
+"""Features for forecasting.
 
 Rule: a feature at hour t uses only readings at hours <= t (shift by k >= 0, trailing
 rolling windows, forward-fill). Only the targets y_h* look ahead.
@@ -71,34 +71,6 @@ def feature_columns(feats, neighbours=True):
     """Model inputs: everything except ids and targets (optionally without spatial features)."""
     cols = [c for c in feats.columns if c not in ("time", "station") and not c.startswith("y_h")]
     return [c for c in cols if neighbours or not c.startswith(("nb_", "city_"))]
-
-
-def anomaly_features(df, stations, cfg):
-    """Per station-hour and pollutant: level, deviation from neighbours, jump, 6 h flatness.
-
-    A real pollution event moves all stations together; a broken sensor disagrees with its
-    neighbours, jumps, or freezes. Status codes are only used as labels, never as inputs.
-    """
-    codes = np.sort(stations["station"].to_numpy())
-    nbrs = neighbours(stations, cfg["features"]["n_neighbours"])
-    f = {}
-    for p in POLLUTANTS:
-        raw = df.pivot(index="time", columns="station", values=f"raw_{p}")[codes]
-        v = np.log1p(raw.where(raw >= 0))
-        f[f"{p}_level"] = v
-        f[f"{p}_nb_dev"] = v - pd.DataFrame({s: v[nbrs[s]].median(axis=1) for s in codes})
-        f[f"{p}_jump"] = v.diff().abs()
-        f[f"{p}_flat6"] = v.rolling(6).std()
-    pm = f["PM25_level"]  # baseline detector: distance from the station's own last week
-    f["zscore"] = (pm - pm.rolling(168, min_periods=24).mean().shift()).abs() / (
-        pm.rolling(168, min_periods=24).std().shift() + 0.05)
-    out = to_long(f, v.index, codes)
-
-    df = df.sort_values(["time", "station"])  # same order as `out`
-    raw = df[[f"raw_{p}" for p in POLLUTANTS]].to_numpy()
-    out["rule_flag"] = (raw < 0).any(axis=1)  # a negative value is trivially invalid
-    out["fault_code"] = df["fault_code"].to_numpy()
-    return out
 
 
 def split(df, cfg):

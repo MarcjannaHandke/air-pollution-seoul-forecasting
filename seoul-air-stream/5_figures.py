@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from seoulair.data import DATA, DB, RESULTS, load_config
-from seoulair.style import ALERT, BAND_COLORS, MODEL_COLORS, MODEL_NAMES, MUTED, matplotlib_style
+from seoulair.style import ALERT, BAND_COLORS, MODEL_COLORS, MODEL_NAMES, matplotlib_style
 
 cfg = load_config()
 matplotlib_style()
@@ -45,15 +45,16 @@ a2.bar(by_month.index, by_month, color=BAND_COLORS["Normal"], width=0.7)
 a2.set(xlabel="month", title="Seasonal cycle", xticks=range(1, 13))
 save(fig, "2_cycles")
 
+# data quality: why cleaning matters
 faults = hourly.groupby(["station", hourly["time"].dt.to_period("M")])["fault"].mean().unstack()
 fig, ax = plt.subplots(figsize=(10, 4.5))
 im = ax.imshow(faults, aspect="auto", cmap="Blues", vmin=0, vmax=0.2)
 ax.set_yticks(range(len(faults)), faults.index, fontsize=7)
 ax.set_xticks(range(0, faults.shape[1], 3), [str(c) for c in faults.columns[::3]], rotation=45, fontsize=8)
 ax.grid(False)
-fig.colorbar(im, label="share of hours with a fault code")
-ax.set_title("Instrument faults by station and month")
-save(fig, "3_faults")
+fig.colorbar(im, label="share of hours removed (status code ≠ 0)")
+ax.set_title("Data quality: readings removed because the instrument reported a problem")
+save(fig, "3_data_quality")
 
 # --- results ------------------------------------------------------------------------------------
 if (RESULTS / "forecast_test_2019H2.csv").exists():
@@ -99,13 +100,3 @@ if (RESULTS / "forecast_test_2019H2.csv").exists():
     ax.set(ylabel="PM2.5 (µg/m³)", title=f"Worst fine-dust day of 2019 ({worst}), Jongno-gu")
     ax.legend(ncol=3, fontsize=9)
     save(fig, "7_worst_episode")
-
-    f = pd.read_csv(RESULTS / "fault_detection_2019.csv")
-    f = f[f["hours"] == "not caught by rule"]
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 3.6))
-    labels, colors = ["Isolation Forest\n(neighbours)", "z-score\n(own history)"], [MODEL_COLORS["lightgbm"], MUTED]
-    a1.bar(labels, f["PR_AUC"], color=colors, width=0.5)
-    a1.set(title="Finding real faults (PR-AUC, higher is better)")
-    a2.bar(labels, 100 * f["false alarms in pollution events"], color=colors, width=0.5)
-    a2.set(title="False alarms on healthy sensors\nduring pollution events (%)")
-    save(fig, "8_fault_detection")

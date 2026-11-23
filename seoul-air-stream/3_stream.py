@@ -1,10 +1,14 @@
-"""Step 3: replay 2019 hour by hour as a live stream and store everything in SQLite.
+"""Step 3: after we trained the mdoels on 2017/18 we would now simulate a livestream for time analysis.
+replay 2019 hour by hour as a live stream and store everything in SQLite.
+
+We take the features, hourly measurement, trained models and teh tuned alert threshold.
+We precompute the predictions of the models
 
 Each simulated hour:
   1. the readings of all 25 stations arrive
   2. the online model learns from forecasts whose target hour has now arrived (test-then-train)
-  3. every model forecasts PM2.5 for t+1, t+3, t+6; the fault detector scores the hour
-  4. forecasts, alerts and anomaly scores go to SQLite (read by dashboard.py and 4_evaluate.py)
+  3. every model forecasts PM2.5 for t+1, t+3, t+6
+  4. readings, forecasts and alerts go to SQLite (read by dashboard.py and 4_evaluate.py)
 
 Batch models (baselines, LightGBM, GRU) never change during the stream, so their forecasts are
 computed up front from the causal feature table - identical to computing them hour by hour.
@@ -15,7 +19,6 @@ computed up front from the causal feature table - identical to computing them ho
 
 import argparse
 import json
-import pickle
 import sqlite3
 import time
 
@@ -25,7 +28,7 @@ import pandas as pd
 import torch
 
 from seoulair.data import DATA, DB, MODELS, load_config
-from seoulair.models import BASELINES, OnlineForecaster, iforest_score
+from seoulair.models import BASELINES, OnlineForecaster
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--start", default="2019-01-01 00:00")
@@ -39,11 +42,8 @@ start, end = pd.Timestamp(args.start), pd.Timestamp(args.end)
 
 # --- precompute everything that does not learn during the stream ------------------------------
 feats = pd.read_parquet(DATA / "features.parquet")
-hourly = pd.read_parquet(DATA / "hourly.parquet", columns=["raw_PM25", "PM25", "fault_code"])
-anom = pd.read_parquet(DATA / "anomaly.parquet", columns=["zscore", "rule_flag"])
+hourly = pd.read_parquet(DATA / "hourly.parquet", columns=["PM25"])
 gru_pred = torch.load(MODELS / "gru.pt", weights_only=False).predict(feats)  # needs the 48 h before start
-bundle = pickle.load(open(MODELS / "iforest.pkl", "rb"))
-iforest = iforest_score(bundle, pd.read_parquet(DATA / "anomaly.parquet"))
 alert_cut = {int(h): v for h, v in json.loads((MODELS / "alert_thresholds.json").read_text()).items()}
 
 forecasts = {}  # model -> horizon -> log forecasts for every row of `feats`
@@ -57,9 +57,7 @@ table = feats[["time", "station"]].copy()
 for model, by_h in forecasts.items():
     for h, p in by_h.items():
         table[f"{model}_h{h}"] = np.expm1(p)
-table["pm25_raw"], table["pm25"] = hourly["raw_PM25"].to_numpy(), hourly["PM25"].to_numpy()
-table["fault_code"] = hourly["fault_code"].to_numpy()
-table["iforest"], table["zscore"], table["rule_flag"] = iforest, anom["zscore"].to_numpy(), anom["rule_flag"].to_numpy()
+table["pm25"] = hourly["PM25"].to_numpy()
 
 # --- online model: warm up on late 2018 without recording -------------------------------------
 online = OnlineForecaster(cfg)
@@ -72,12 +70,11 @@ online.drifts.clear()
 
 # --- the stream -------------------------------------------------------------------------------
 con = sqlite3.connect(args.db)
-for name in ("readings", "predictions", "anomalies", "alerts", "drift", "meta"):
+for name in ("readings", "predictions", "alerts", "drift", "meta"):
     con.execute(f"DROP TABLE IF EXISTS {name}")
 con.executescript("""
-    CREATE TABLE readings (time TEXT, station INT, pm25_raw REAL, pm25 REAL, fault_code INT);
+    CREATE TABLE readings (time TEXT, station INT, pm25 REAL);
     CREATE TABLE predictions (time TEXT, target_time TEXT, station INT, horizon INT, model TEXT, yhat REAL);
-    CREATE TABLE anomalies (time TEXT, station INT, iforest REAL, zscore REAL, rule_flag INT, flag INT);
     CREATE TABLE alerts (time TEXT, target_time TEXT, station INT, horizon INT, yhat REAL);
     CREATE TABLE drift (time TEXT, horizon INT);
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
@@ -95,11 +92,7 @@ for i, (t, rows) in enumerate(period.groupby("time")):
 
     ts = t.strftime("%Y-%m-%d %H:%M")
     S = now["station"].tolist()
-    con.executemany("INSERT INTO readings VALUES (?,?,?,?,?)",
-                    zip([ts] * 25, S, now["pm25_raw"], now["pm25"], now["fault_code"]))
-    con.executemany("INSERT INTO anomalies VALUES (?,?,?,?,?,?)",
-                    zip([ts] * 25, S, now["iforest"], now["zscore"], now["rule_flag"].astype(int),
-                        ((now["iforest"] > bundle["threshold"]) | now["rule_flag"]).astype(int)))
+    con.executemany("INSERT INTO readings VALUES (?,?,?)", zip([ts] * 25, S, now["pm25"]))
     for h in H:
         tt = (t + pd.Timedelta(hours=h)).strftime("%Y-%m-%d %H:%M")
         for m in models:

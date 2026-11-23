@@ -1,11 +1,13 @@
-"""Step 2: train the batch models on 2017-2018, tune on 2019 H1 (~8 min on a laptop CPU).
+"""Step 2: we train the batch models on 2017-2018, and tune on 2019 H1.
+The models are set up in seoulair/models.py and trained in this file.
+The feature engeneering was done in seoulair/features.py, features are selected here.
 
-Writes models/lightgbm_h*.txt, models/lightgbm_noneigh_h*.txt, models/gru.pt, models/iforest.pkl,
+Resulting models, the alert threshold and the feature importance are written in:
+models/lightgbm_h*.txt, models/lightgbm_noneigh_h*.txt, models/gru.pt,
 models/alert_thresholds.json, results/feature_importance.csv
 """
 
 import json
-import pickle
 
 import numpy as np
 import pandas as pd
@@ -13,7 +15,7 @@ import torch
 
 from seoulair.data import DATA, MODELS, RESULTS, load_config
 from seoulair.features import feature_columns, split
-from seoulair.models import GRUForecaster, train_iforest, train_lightgbm
+from seoulair.models import GRUForecaster, train_lightgbm
 
 cfg = load_config()
 MODELS.mkdir(exist_ok=True)
@@ -22,7 +24,7 @@ feats = pd.read_parquet(DATA / "features.parquet")
 train, val, _ = split(feats, cfg)
 train = train[train["time"] <= train["time"].max() - pd.Timedelta(hours=max(cfg["horizons"]))]  # targets stay in 2018
 
-# LightGBM with all features, and without neighbour features (ablation experiment)
+# LightGBM with all features, and without neighbour features
 importance, boosters = {}, {}
 for tag, use_neighbours in (("lightgbm", True), ("lightgbm_noneigh", False)):
     cols = ["station", *feature_columns(feats, neighbours=use_neighbours)]
@@ -50,10 +52,3 @@ for h in cfg["horizons"]:
 # GRU
 gru = GRUForecaster(cfg, feats["station"].nunique()).fit(feats, cfg["split"]["train_end"], cfg["split"]["val_end"])
 torch.save(gru, MODELS / "gru.pt")
-
-# Isolation Forest fault detector
-af = pd.read_parquet(DATA / "anomaly.parquet")
-af_train, af_val, _ = split(af, cfg)
-bundle = train_iforest(af_train, af_val, cfg)
-pickle.dump(bundle, open(MODELS / "iforest.pkl", "wb"))
-print(f"Isolation Forest threshold {bundle['threshold']:.3f}")

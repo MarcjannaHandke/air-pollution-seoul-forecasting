@@ -9,7 +9,6 @@ import sqlite3
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
-from sklearn.metrics import average_precision_score
 
 from seoulair.data import DATA, DB, MODELS, RESULTS, load_config
 from seoulair.features import split
@@ -23,7 +22,7 @@ names = pd.read_parquet(DATA / "stations.parquet").set_index("station")["name"]
 tables = {}
 
 # forecasts joined with the value that was actually measured at the target hour
-read = pd.read_sql("SELECT time, station, pm25, fault_code FROM readings", con, parse_dates=["time"])
+read = pd.read_sql("SELECT time, station, pm25 FROM readings", con, parse_dates=["time"])
 pred = pd.read_sql("SELECT * FROM predictions", con, parse_dates=["time", "target_time"])
 pred = pred.merge(read.rename(columns={"time": "target_time", "pm25": "y"})[["target_time", "station", "y"]],
                   on=["target_time", "station"]).dropna(subset=["y", "yhat"])
@@ -84,39 +83,13 @@ for day, level in city_daily.items():
     rows.append(r)
 tables["worst_days_h6"] = pd.DataFrame(rows)
 
-# 6. fault detection against the instrument status codes
-a = pd.read_sql("SELECT a.*, r.fault_code, r.pm25 FROM anomalies a JOIN readings r USING (time, station) "
-                "WHERE r.pm25_raw IS NOT NULL", con, parse_dates=["time"])  # missing hours are not readings
-fault, rule = a["fault_code"] > 0, a["rule_flag"] == 1
-z_cut = a.loc[a["time"] <= VAL_END, "zscore"].quantile(1 - cfg["anomaly"]["contamination"])
-i_cut = a.loc[a["time"] <= VAL_END, "iforest"].quantile(1 - cfg["anomaly"]["contamination"])
-city = a.groupby("time")["pm25"].transform("mean")
-healthy = ~fault & ~rule
-rows = []
-for name, score, cut in (("Isolation Forest", a["iforest"], i_cut), ("z-score (own history only)", a["zscore"], z_cut)):
-    flag = score.fillna(-1) > cut
-    for subset, m in (("all hours", slice(None)), ("not caught by rule", ~rule)):
-        f, s, fl = fault[m], score[m].fillna(-1), flag[m]
-        rows.append({"detector": name, "hours": subset, "PR_AUC": average_precision_score(f, s),
-                     "precision": (fl & f).sum() / fl.sum(), "recall": (fl & f).sum() / f.sum()})
-    rows[-1]["false alarms in pollution events"] = flag[healthy & (city > BAD)].mean()
-    rows[-1]["false alarms otherwise"] = flag[healthy & (city <= BAD)].mean()
-rows.append({"detector": "rule: negative value", "hours": "all hours",
-             "precision": (rule & fault).sum() / rule.sum(), "recall": (rule & fault).sum() / fault.sum()})
-tables["fault_detection_2019"] = pd.DataFrame(rows)
-caught = (a["iforest"] > i_cut) | rule
-tables["fault_recall_by_status_code"] = (a[fault].assign(caught=caught[fault])
-                                         .groupby("fault_code")["caught"].agg(["size", "mean"])
-                                         .rename(columns={"size": "hours", "mean": "recall (forest or rule)"})
-                                         .reset_index())
-
-# 7. concept drift detected by ADWIN on the online model's error
+# 6. concept drift detected by ADWIN on the online model's error
 d = pd.read_sql("SELECT * FROM drift", con, parse_dates=["time"])
 if len(d):
     tables["drift_by_month"] = (d.groupby([d["time"].dt.month.rename("month"), "horizon"]).size()
                                 .unstack(fill_value=0).reset_index())
 
-# 8. districts: where is the air worst, and is the model worse there?
+# 7. districts: where is the air worst, and is the model worse there?
 rs = read.groupby("station").agg(mean_pm25=("pm25", "mean"), hours_bad=("pm25", lambda s: (s > BAD).sum()))
 rs["MAE_lightgbm_h6"] = pred[(pred["model"] == "lightgbm") & (pred["horizon"] == 6)].groupby("station")["err"].mean()
 tables["districts"] = rs.assign(name=names).sort_values("hours_bad", ascending=False).reset_index()
