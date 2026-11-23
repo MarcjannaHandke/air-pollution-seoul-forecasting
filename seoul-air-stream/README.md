@@ -1,16 +1,15 @@
 # Seoul Air Stream
 
-Forecasting fine dust (PM2.5) 1, 3 and 6 hours ahead for Seoul's 25 districts on a live data stream, and detecting
-broken air-quality sensors. **New to the project? Read [PROJECT_GUIDE.md](PROJECT_GUIDE.md) first.**
+Forecasting fine dust (PM2.5) 1, 3 and 6 hours ahead for Seoul's 25 districts on a live data stream.
+**New to the project? Read [PROJECT_GUIDE.md](PROJECT_GUIDE.md) first.**
 
 ## Setup (once)
 
-Python 3.10–3.12 is needed (torch, river and lightgbm have no wheels for 3.13+ yet).
+Python 3.10–3.12 is needed (tested with 3.11).
 
 ```bash
 python -m venv .venv
 .venv\Scripts\activate                 # Windows   (macOS/Linux: source .venv/bin/activate)
-pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
 ```
 
@@ -19,7 +18,7 @@ pip install -r requirements.txt
 | Step | Command | Time | Output |
 |---|---|---|---|
 | 1 | `python 1_prepare.py` | ~15 s | downloads the data, cleans it, builds features → `data/` |
-| 2 | `python 2_train.py` | ~8 min | LightGBM, GRU, Isolation Forest, alert thresholds → `models/` |
+| 2 | `python 2_train.py` | ~3 min | LightGBM (one per horizon), alert thresholds → `models/` |
 | 3 | `python 3_stream.py` | ~15–25 min | replays all of 2019 hour by hour → `data/stream.sqlite` |
 | 4 | `python 4_evaluate.py` | ~1 min | all result tables → `results/summary.md` + CSVs |
 | 5 | `python 5_figures.py` | ~30 s | charts → `results/figures/` |

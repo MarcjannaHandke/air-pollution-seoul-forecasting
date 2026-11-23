@@ -3,7 +3,7 @@ The models are set up in seoulair/models.py and trained in this file.
 The feature engeneering was done in seoulair/features.py, features are selected here.
 
 Resulting models, the alert threshold and the feature importance are written in:
-models/lightgbm_h*.txt, models/lightgbm_noneigh_h*.txt, models/gru.pt,
+models/lightgbm_h*.txt,
 models/alert_thresholds.json, results/feature_importance.csv
 """
 
@@ -11,11 +11,10 @@ import json
 
 import numpy as np
 import pandas as pd
-import torch
 
 from seoulair.data import DATA, MODELS, RESULTS, load_config
 from seoulair.features import feature_columns, split
-from seoulair.models import GRUForecaster, train_lightgbm
+from seoulair.models import train_lightgbm
 
 cfg = load_config()
 MODELS.mkdir(exist_ok=True)
@@ -24,17 +23,14 @@ feats = pd.read_parquet(DATA / "features.parquet")
 train, val, _ = split(feats, cfg)
 train = train[train["time"] <= train["time"].max() - pd.Timedelta(hours=max(cfg["horizons"]))]  # targets stay in 2018
 
-# LightGBM with all features, and without neighbour features
+# LightGBM: one model per horizon
 importance, boosters = {}, {}
-for tag, use_neighbours in (("lightgbm", True), ("lightgbm_noneigh", False)):
-    cols = ["station", *feature_columns(feats, neighbours=use_neighbours)]
-    for h in cfg["horizons"]:
-        booster = train_lightgbm(train, val, cols, h, cfg)
-        booster.save_model(str(MODELS / f"{tag}_h{h}.txt"))
-        print(f"{tag} h={h}: {booster.best_iteration} trees")
-        if use_neighbours:
-            boosters[h] = booster
-            importance[f"h{h}"] = pd.Series(booster.feature_importance("gain"), index=cols)
+cols = ["station", *feature_columns(feats)]
+for h in cfg["horizons"]:
+    boosters[h] = train_lightgbm(train, val, cols, h, cfg)
+    boosters[h].save_model(str(MODELS / f"lightgbm_h{h}.txt"))
+    print(f"lightgbm h={h}: {boosters[h].best_iteration} trees")
+    importance[f"h{h}"] = pd.Series(boosters[h].feature_importance("gain"), index=cols)
 pd.DataFrame(importance).sort_values("h1", ascending=False).to_csv(RESULTS / "feature_importance.csv")
 
 # Alert threshold: the forecast level that best separates "Bad" hours (F1) on the validation period.
@@ -48,7 +44,3 @@ for h in cfg["horizons"]:
     thresholds[h] = max(f1, key=f1.get)
     print(f"alert threshold h={h}: forecast > {thresholds[h]} µg/m³ (validation F1 {f1[thresholds[h]]:.3f})")
 (MODELS / "alert_thresholds.json").write_text(json.dumps(thresholds))
-
-# GRU
-gru = GRUForecaster(cfg, feats["station"].nunique()).fit(feats, cfg["split"]["train_end"], cfg["split"]["val_end"])
-torch.save(gru, MODELS / "gru.pt")

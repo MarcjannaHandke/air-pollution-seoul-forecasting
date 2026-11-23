@@ -67,10 +67,9 @@ def build_features(df, stations, cfg):
     return out
 
 
-def feature_columns(feats, neighbours=True):
-    """Model inputs: everything except ids and targets (optionally without spatial features)."""
-    cols = [c for c in feats.columns if c not in ("time", "station") and not c.startswith("y_h")]
-    return [c for c in cols if neighbours or not c.startswith(("nb_", "city_"))]
+def feature_columns(feats):
+    """Model inputs: everything except ids and targets."""
+    return [c for c in feats.columns if c not in ("time", "station") and not c.startswith("y_h")]
 
 
 def split(df, cfg):

@@ -20,14 +20,6 @@ lightgbm:
   bagging_freq: 1
   verbose: -1
 
-gru:
-  window: 48                     # hours of history the network sees
-  hidden: 64
-  epochs: 3
-  batch_size: 512
-  lr: 0.002
-  max_train_samples: 200000      # sample windows so CPU training takes ~3 min
-
 online:
   n_models: 3                    # trees in River's adaptive random forest
   warmup_start: "2018-10-01 00:00"

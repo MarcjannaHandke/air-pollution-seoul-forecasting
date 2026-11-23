@@ -1,17 +1,19 @@
-"""Step 3: after we trained the mdoels on 2017/18 we would now simulate a livestream for time analysis.
-replay 2019 hour by hour as a live stream and store everything in SQLite.
+"""Step 3: after we trained the models on 2017/18 we would now simulate a livestream for time analysis.
+replay 2019 hour by hour as a live stream and stores the results in SQLite.
+We do not receive live online data but simulate it with the data subset from 2019 (hour by hour).
+We forcast 1, 3 and 6 hours. We take the features, hourly measurements, trained model and the tuned alert threshold.
 
-We take the features, hourly measurement, trained models and teh tuned alert threshold.
-We precompute the predictions of the models
+We introduce two new forcastign methods in this file. Persistence and teh River online model.
+the persistence is predicting the same for the future as the current state. The River online 
+model learns during the simulated stream.
+The models persistence and LightGBM never change during the stream, because their forecasts are
+computed up front from the causal feature table.
 
 Each simulated hour:
   1. the readings of all 25 stations arrive
   2. the online model learns from forecasts whose target hour has now arrived (test-then-train)
   3. every model forecasts PM2.5 for t+1, t+3, t+6
   4. readings, forecasts and alerts go to SQLite (read by dashboard.py and 4_evaluate.py)
-
-Batch models (baselines, LightGBM, GRU) never change during the stream, so their forecasts are
-computed up front from the causal feature table - identical to computing them hour by hour.
 
     python 3_stream.py                                    # all of 2019, as fast as possible (~15-25 min)
     python 3_stream.py --start 2019-02-25 --end 2019-03-10 --speed 2 --db data/demo.sqlite   # live demo
@@ -25,10 +27,9 @@ import time
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
-import torch
 
 from seoulair.data import DATA, DB, MODELS, load_config
-from seoulair.models import BASELINES, OnlineForecaster
+from seoulair.models import OnlineForecaster, persistence
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--start", default="2019-01-01 00:00")
@@ -40,17 +41,15 @@ cfg = load_config()
 H = cfg["horizons"]
 start, end = pd.Timestamp(args.start), pd.Timestamp(args.end)
 
-# --- precompute everything that does not learn during the stream ------------------------------
+# precompute everything that does not learn during the stream
 feats = pd.read_parquet(DATA / "features.parquet")
 hourly = pd.read_parquet(DATA / "hourly.parquet", columns=["PM25"])
-gru_pred = torch.load(MODELS / "gru.pt", weights_only=False).predict(feats)  # needs the 48 h before start
 alert_cut = {int(h): v for h, v in json.loads((MODELS / "alert_thresholds.json").read_text()).items()}
 
 forecasts = {}  # model -> horizon -> log forecasts for every row of `feats`
-forecasts.update({name: {h: f(feats, h) for h in H} for name, f in BASELINES.items()})
+forecasts["persistence"] = {h: persistence(feats) for h in H}
 boosters = {h: lgb.Booster(model_file=str(MODELS / f"lightgbm_h{h}.txt")) for h in H}
 forecasts["lightgbm"] = {h: boosters[h].predict(feats[boosters[h].feature_name()]) for h in H}
-forecasts["gru"] = {h: gru_pred[:, i] for i, h in enumerate(H)}
 
 # all tables share the (time, station) row order, so they can be stacked column-wise
 table = feats[["time", "station"]].copy()
@@ -59,7 +58,7 @@ for model, by_h in forecasts.items():
         table[f"{model}_h{h}"] = np.expm1(p)
 table["pm25"] = hourly["PM25"].to_numpy()
 
-# --- online model: warm up on late 2018 without recording -------------------------------------
+# the online model needs to warm up on late 2018 data without recording
 online = OnlineForecaster(cfg)
 warm = feats[(feats["time"] >= pd.Timestamp(cfg["online"]["warmup_start"])) & (feats["time"] < start)]
 print(f"warming up the online model on {warm['time'].nunique()} hours ...")
@@ -68,7 +67,7 @@ for t, rows in warm.groupby("time"):
     online.predict(t, rows)
 online.drifts.clear()
 
-# --- the stream -------------------------------------------------------------------------------
+# the stream
 con = sqlite3.connect(args.db)
 for name in ("readings", "predictions", "alerts", "drift", "meta"):
     con.execute(f"DROP TABLE IF EXISTS {name}")

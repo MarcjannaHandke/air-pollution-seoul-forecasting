@@ -1,4 +1,4 @@
-"""Step 5: figures for the slides, report and paper -> results/figures/*.png (~30 s)."""
+"""Step 5: figures for the slides and report -> results/figures/*.png"""
 
 import sqlite3
 
@@ -24,7 +24,7 @@ def save(fig, name):
     print("  ", name)
 
 
-# --- data exploration ---------------------------------------------------------------------------
+# data exploration
 daily = hourly.groupby(hourly["time"].dt.floor("D"))["PM25"].mean()
 fig, ax = plt.subplots(figsize=(10, 3.5))
 ax.plot(daily.index, daily, color=BAND_COLORS["Normal"], lw=0.8, label="daily mean")
@@ -56,7 +56,7 @@ fig.colorbar(im, label="share of hours removed (status code ≠ 0)")
 ax.set_title("Data quality: readings removed because the instrument reported a problem")
 save(fig, "3_data_quality")
 
-# --- results ------------------------------------------------------------------------------------
+# results
 if (RESULTS / "forecast_test_2019H2.csv").exists():
     t = pd.read_csv(RESULTS / "forecast_test_2019H2.csv")
     fig, ax = plt.subplots(figsize=(6.5, 4))
@@ -70,11 +70,11 @@ if (RESULTS / "forecast_test_2019H2.csv").exists():
     m = pd.read_csv(RESULTS / "mae_by_month.csv")
     fig, ax = plt.subplots(figsize=(8, 3.8))
     months = [c for c in m.columns if c.isdigit()]
-    for _, r in m[(m["horizon"] == 6) & m["model"].isin(["persistence", "lightgbm", "gru", "river"])].iterrows():
+    for _, r in m[(m["horizon"] == 6) & m["model"].isin(["persistence", "lightgbm", "river"])].iterrows():
         ax.plot([int(c) for c in months], r[months].astype(float), marker="o", ms=6,
                 color=MODEL_COLORS[r["model"]], label=MODEL_NAMES[r["model"]])
     ax.set(xticks=range(1, 13), xlabel="month of 2019", ylabel="MAE (µg/m³)",
-           title="Trained once (LightGBM, GRU) vs learning online (River), 6 h ahead")
+           title="Trained once (LightGBM) vs learning online (River), 6 h ahead")
     ax.legend()
     save(fig, "5_batch_vs_online")
 
@@ -94,7 +94,7 @@ if (RESULTS / "forecast_test_2019H2.csv").exists():
     o = hourly[(hourly["station"] == 101) & hourly["time"].between(lo, hi)]
     fig, ax = plt.subplots(figsize=(10, 3.8))
     ax.plot(o["time"], o["PM25"], color=MODEL_COLORS["measured"], label="Measured")
-    for model in ["persistence", "lightgbm", "gru", "river"]:
+    for model in ["persistence", "lightgbm", "river"]:
         d = p[p["model"] == model]
         ax.plot(d["target_time"], d["yhat"], color=MODEL_COLORS[model], lw=1.5, label=f"{MODEL_NAMES[model]}, 6 h ahead")
     ax.set(ylabel="PM2.5 (µg/m³)", title=f"Worst fine-dust day of 2019 ({worst}), Jongno-gu")

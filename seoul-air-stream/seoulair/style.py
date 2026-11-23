@@ -3,14 +3,12 @@
 MODEL_COLORS = {
     "measured": "#0b0b0b",
     "lightgbm": "#2a78d6",
-    "gru": "#eb6834",
     "river": "#1baf7a",
     "persistence": "#eda100",
-    "seasonal_naive": "#e87ba4",
 }
 MODEL_NAMES = {
-    "measured": "Measured", "lightgbm": "LightGBM", "gru": "GRU (deep learning)", "river": "River (online)",
-    "persistence": "Persistence", "seasonal_naive": "Seasonal naive",
+    "measured": "Measured", "lightgbm": "LightGBM", "river": "River (online)",
+    "persistence": "Persistence",
 }
 BAND_COLORS = {"Good": "#86b6ef", "Normal": "#3987e5", "Bad": "#1c5cab", "Very bad": "#0d366b"}  # one blue ramp
 ALERT = "#ec835a"

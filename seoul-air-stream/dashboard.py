@@ -37,7 +37,7 @@ st.title("Seoul fine dust (PM2.5): live forecasts")
 c1, c2, c3 = st.columns([2, 1, 3])
 station = c1.selectbox("District", stations["station"], format_func=lambda s: names[s])
 horizon = c2.selectbox("Forecast", [1, 3, 6], index=2, format_func=lambda h: f"{h} h ahead")
-models = c3.multiselect("Models", ["lightgbm", "gru", "river", "persistence"], ["lightgbm", "gru", "river"],
+models = c3.multiselect("Models", ["lightgbm", "river", "persistence"], ["lightgbm", "river"],
                         format_func=MODEL_NAMES.get)
 
 
