@@ -1,4 +1,4 @@
-"""Paths, config, download, and cleaning of the Kaggle 'Air Pollution in Seoul' data."""
+"""Shared paths, configuration, download, and data-cleaning helpers."""
 
 import urllib.request
 import zipfile
@@ -24,7 +24,7 @@ def load_config():
 
 
 def download():
-    """Fetch the public Kaggle zip (20 MB) into data/raw if the CSVs are not there yet."""
+    """Download the public Kaggle archive if the raw CSV files are missing."""
     if (RAW / "Measurement_summary.csv").exists():
         return
     RAW.mkdir(parents=True, exist_ok=True)
@@ -38,7 +38,7 @@ def download():
 
 
 def load_raw():
-    """Pollutant values per station-hour, with the instrument status code of each pollutant joined on."""
+    """Load hourly pollutant readings and join the status code for each pollutant."""
     df = pd.read_csv(RAW / "Measurement_summary.csv")
     df = df.rename(columns={"Measurement date": "time", "Station code": "station", "PM2.5": "PM25"})
     df["time"] = pd.to_datetime(df["time"])
@@ -59,10 +59,11 @@ def load_raw():
 
 
 def clean(df):
-    """Full hourly grid; invalid readings (negative, or flagged by the instrument status code) become NaN.
+    """Fill the full hourly grid and mark negative or instrument-flagged readings as missing.
 
-    Output columns per pollutant p: raw_p (as published) and p (clean: NaN if negative or status != 0).
-    fault_code = largest status code of the hour (0 = normal), fault = fault_code > 0.
+    For each pollutant p, raw_p keeps the published value and p contains a
+    missing value when the reading is negative or its status is not zero.
+    fault_code is the highest status code reported during the hour.
     """
     hours = pd.date_range(df["time"].min(), df["time"].max(), freq="h")
     grid = pd.MultiIndex.from_product([hours, sorted(df["station"].unique())], names=["time", "station"])

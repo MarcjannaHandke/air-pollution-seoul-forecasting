@@ -1,4 +1,10 @@
-"""Step 5: figures for the slides and report -> results/figures/*.png"""
+"""Step 5: create the charts used in the report and presentation.
+
+Only figures that carry a message (the pattern figures 2-4 are made by 6_patterns.py):
+  fig1_timeline        dust comes in seasons and episodes
+  fig5_alerts          honest alert probabilities, but they beat "Bad now" only up to 6 h
+  fig6_worst_episode   the model misses extreme spikes
+"""
 
 import sqlite3
 
@@ -9,13 +15,15 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from seoulair.data import DATA, DB, RESULTS, load_config
-from seoulair.style import ALERT, BAND_COLORS, MODEL_COLORS, MODEL_NAMES, matplotlib_style
+from seoulair.style import ALERT, BAND_COLORS, MODEL_COLORS, MODEL_NAMES, MUTED, matplotlib_style
 
 cfg = load_config()
+H = cfg["horizons"]
+LONG = max(H)
 matplotlib_style()
 OUT = RESULTS / "figures"
 OUT.mkdir(parents=True, exist_ok=True)
-hourly = pd.read_parquet(DATA / "hourly.parquet", columns=["time", "station", "PM25", "fault"])
+hourly = pd.read_parquet(DATA / "hourly.parquet", columns=["time", "station", "PM25"])
 
 
 def save(fig, name):
@@ -24,7 +32,7 @@ def save(fig, name):
     print("  ", name)
 
 
-# data exploration
+# Explore the overall level and seasonal patterns in the data.
 daily = hourly.groupby(hourly["time"].dt.floor("D"))["PM25"].mean()
 fig, ax = plt.subplots(figsize=(10, 3.5))
 ax.plot(daily.index, daily, color=BAND_COLORS["Normal"], lw=0.8, label="daily mean")
@@ -34,69 +42,42 @@ ax.annotate("'Bad' above 35 µg/m³", (1.0, cfg["alert_level"]), xycoords=("axes
             xytext=(4, 0), textcoords="offset points", va="center", color="#52514e", fontsize=9)
 ax.set(ylabel="PM2.5 (µg/m³), city mean", title="Seoul PM2.5 2017–2019: a fine-dust season every winter and spring")
 ax.legend(loc="upper right")
-save(fig, "1_timeline")
+save(fig, "fig1_timeline")
 
-fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 3.2), sharey=True)
-by_hour = hourly.groupby(hourly["time"].dt.hour)["PM25"].mean()
-by_month = hourly.groupby(hourly["time"].dt.month)["PM25"].mean()
-a1.plot(by_hour.index, by_hour, color=MODEL_COLORS["measured"], marker="o", ms=4)
-a1.set(xlabel="hour of day", ylabel="mean PM2.5 (µg/m³)", title="Daily cycle")
-a2.bar(by_month.index, by_month, color=BAND_COLORS["Normal"], width=0.7)
-a2.set(xlabel="month", title="Seasonal cycle", xticks=range(1, 13))
-save(fig, "2_cycles")
-
-# data quality: why cleaning matters
-faults = hourly.groupby(["station", hourly["time"].dt.to_period("M")])["fault"].mean().unstack()
-fig, ax = plt.subplots(figsize=(10, 4.5))
-im = ax.imshow(faults, aspect="auto", cmap="Blues", vmin=0, vmax=0.2)
-ax.set_yticks(range(len(faults)), faults.index, fontsize=7)
-ax.set_xticks(range(0, faults.shape[1], 3), [str(c) for c in faults.columns[::3]], rotation=45, fontsize=8)
-ax.grid(False)
-fig.colorbar(im, label="share of hours removed (status code ≠ 0)")
-ax.set_title("Data quality: readings removed because the instrument reported a problem")
-save(fig, "3_data_quality")
-
-# results
-if (RESULTS / "forecast_test_2019H2.csv").exists():
-    t = pd.read_csv(RESULTS / "forecast_test_2019H2.csv")
-    fig, ax = plt.subplots(figsize=(6.5, 4))
-    for m, d in t.groupby("model", sort=False):
-        ax.plot(d["horizon"], d["MAE"], marker="o", ms=8, color=MODEL_COLORS[m], label=MODEL_NAMES[m])
-    ax.set(xticks=cfg["horizons"], xlabel="hours ahead", ylabel="MAE (µg/m³)", ylim=(0, None),
-           title="Forecast error by horizon (test: Jul–Dec 2019)")
-    ax.legend()
-    save(fig, "4_error_by_horizon")
-
-    m = pd.read_csv(RESULTS / "mae_by_month.csv")
-    fig, ax = plt.subplots(figsize=(8, 3.8))
-    months = [c for c in m.columns if c.isdigit()]
-    for _, r in m[(m["horizon"] == 6) & m["model"].isin(["persistence", "lightgbm", "river"])].iterrows():
-        ax.plot([int(c) for c in months], r[months].astype(float), marker="o", ms=6,
-                color=MODEL_COLORS[r["model"]], label=MODEL_NAMES[r["model"]])
-    ax.set(xticks=range(1, 13), xlabel="month of 2019", ylabel="MAE (µg/m³)",
-           title="Trained once (LightGBM) vs learning online (River), 6 h ahead")
-    ax.legend()
-    save(fig, "5_batch_vs_online")
-
-    imp = pd.read_csv(RESULTS / "feature_importance.csv", index_col=0)
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4.2))
-    for ax, h in zip(axes, ["h1", "h6"]):
-        top = (imp[h] / imp[h].sum()).nlargest(12)[::-1]
-        ax.barh(top.index, top, color=MODEL_COLORS["lightgbm"], height=0.7)
-        ax.set(title=f"LightGBM: most useful inputs, {h[1:]} h ahead", xlabel="share of total gain")
-    save(fig, "6_feature_importance")
-
-    worst = pd.read_csv(RESULTS / "worst_days_h6.csv")["day"].iloc[0]
+# Plot the forecast and alert results produced by the stream and evaluation steps.
+if (RESULTS / "worst_days.csv").exists():
+    worst = pd.read_csv(RESULTS / "worst_days.csv")["day"].iloc[0]
     lo, hi = pd.Timestamp(worst) - pd.Timedelta(days=3), pd.Timestamp(worst) + pd.Timedelta(days=2)
     con = sqlite3.connect(DB)
-    p = pd.read_sql("SELECT target_time, model, yhat FROM predictions WHERE station = 101 AND horizon = 6 "
+    p = pd.read_sql("SELECT target_time, model, yhat FROM predictions WHERE station = 101 AND horizon = 24 "
                     "AND target_time BETWEEN ? AND ?", con, params=(str(lo), str(hi)), parse_dates=["target_time"])
     o = hourly[(hourly["station"] == 101) & hourly["time"].between(lo, hi)]
     fig, ax = plt.subplots(figsize=(10, 3.8))
     ax.plot(o["time"], o["PM25"], color=MODEL_COLORS["measured"], label="Measured")
-    for model in ["persistence", "lightgbm", "river"]:
+    for model in ["persistence", "lightgbm"]:
         d = p[p["model"] == model]
-        ax.plot(d["target_time"], d["yhat"], color=MODEL_COLORS[model], lw=1.5, label=f"{MODEL_NAMES[model]}, 6 h ahead")
-    ax.set(ylabel="PM2.5 (µg/m³)", title=f"Worst fine-dust day of 2019 ({worst}), Jongno-gu")
+        ax.plot(d["target_time"], d["yhat"], color=MODEL_COLORS[model], lw=1.5, label=f"{MODEL_NAMES[model]}, 24 h ahead")
+    ax.axhline(cfg["alert_level"], color=ALERT, ls=":", lw=1)
+    ax.set(ylabel="PM2.5 (µg/m³)", title=f"Worst fine-dust day of 2019 ({worst}), Jongno-gu: forecasts made 24 h earlier")
     ax.legend(ncol=3, fontsize=9)
-    save(fig, "7_worst_episode")
+    save(fig, "fig6_worst_episode")
+
+    a = pd.read_csv(RESULTS / "alerts_test_2019H2.csv")
+    c = pd.read_csv(RESULTS / "alert_calibration.csv")
+    methods = {"PM2.5 now > 35": MODEL_COLORS["persistence"], "forecast > 35": BAND_COLORS["Good"],
+               "alert model: probability > tuned cut-off": MODEL_COLORS["lightgbm"]}
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(12, 4))
+    for meth, color in methods.items():
+        d = a[a["method"] == meth]
+        a1.plot(d["horizon"], d["F1"], marker="o", ms=7, color=color, label=meth)
+    a1.set(xticks=H, xlabel="hours ahead", ylabel="F1 score (higher is better)", ylim=(0, 1),
+           title="Warning of 'Bad' air: three ways to decide")
+    a1.legend(fontsize=8)
+    a2.plot([0, 1], [0, 1], color=MUTED, ls=":", lw=1, label="perfectly calibrated")
+    for h, color in zip([1, 24, LONG], [BAND_COLORS["Good"], BAND_COLORS["Normal"], BAND_COLORS["Very bad"]]):
+        d = c[c["horizon"] == h]
+        a2.plot(d["mean_probability"], d["observed_share_bad"], marker="o", ms=6, color=color, label=f"{h} h ahead")
+    a2.set(xlabel="predicted probability of Bad air", ylabel="observed share of Bad hours", xlim=(0, 1), ylim=(0, 1),
+           title="Are the alert probabilities honest? (calibration)")
+    a2.legend(fontsize=8)
+    save(fig, "fig5_alerts")

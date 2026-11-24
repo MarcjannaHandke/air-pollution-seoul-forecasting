@@ -1,7 +1,9 @@
-"""Tests on a small synthetic dataset (no download needed):  python -m pytest
+"""Small, offline tests for the data and feature pipeline.
 
-The key test is test_features_never_use_the_future: it is what allows 3_stream.py to compute
-features once instead of hour by hour.
+Run with: python -m pytest
+
+The future-leakage test is especially important because it verifies that
+3_stream.py can safely precompute features once for the whole year.
 """
 
 import sys
@@ -13,8 +15,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from seoulair.data import POLLUTANTS, clean, load_config  # noqa: E402
-from seoulair.features import build_features, feature_columns  # noqa: E402
-from seoulair.models import OnlineForecaster  # noqa: E402
+from seoulair.features import build_features, feature_columns, side_neighbours  # noqa: E402
+from seoulair.models import add_alert_targets  # noqa: E402
 
 CFG = load_config()
 
@@ -61,16 +63,18 @@ def test_targets_are_exactly_h_hours_ahead(data):
         np.testing.assert_allclose(y[:-h], np.log1p(pm[h:]), rtol=1e-6)
 
 
-def test_online_model_learns_only_when_truth_arrives(data):
-    """A forecast for t+h may only be learned from once hour t+h has been streamed."""
+def test_directional_neighbours_are_on_the_right_side(data):
+    _, stations = data
+    lon = stations.set_index("station")["lon"]
+    for side in ("west", "east"):
+        for s, nbrs in side_neighbours(stations, 4, side).items():
+            assert all((lon[n] < lon[s]) if side == "west" else (lon[n] > lon[s]) for n in nbrs)
+
+
+def test_alert_target_matches_threshold(data):
     hourly, stations = data
-    f = build_features(hourly, stations, CFG)
-    model = OnlineForecaster(CFG)
-    learned = dict.fromkeys(CFG["horizons"], 0)
-    for h, m in model.models.items():  # count learning calls instead of really learning
-        m.learn_one = lambda x, y, h=h: learned.__setitem__(h, learned[h] + 1)
-    for i, (t, rows) in enumerate(list(f.groupby("time"))[200:210]):
-        model.learn(t, hourly[hourly["time"] == t].set_index("station")["PM25"])
-        for h in learned:  # 5 stations x number of forecasts issued at least h hours ago
-            assert learned[h] == 5 * max(0, i - h + 1)
-        model.predict(t, rows)
+    f = add_alert_targets(build_features(hourly, stations, CFG), CFG)
+    for h in CFG["horizons"]:
+        known = f[f"y_h{h}"].notna()
+        assert ((np.expm1(f.loc[known, f"y_h{h}"]) > CFG["alert_level"]) == (f.loc[known, f"bad_h{h}"] == 1)).all()
+        assert f.loc[~known, f"bad_h{h}"].isna().all()

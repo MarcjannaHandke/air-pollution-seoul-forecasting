@@ -1,13 +1,12 @@
-"""Shared colours: every model keeps the same colour in every chart."""
+"""Shared chart colours so every model uses the same style in every chart."""
 
 MODEL_COLORS = {
     "measured": "#0b0b0b",
     "lightgbm": "#2a78d6",
-    "river": "#1baf7a",
     "persistence": "#eda100",
 }
 MODEL_NAMES = {
-    "measured": "Measured", "lightgbm": "LightGBM", "river": "River (online)",
+    "measured": "Measured", "lightgbm": "LightGBM",
     "persistence": "Persistence",
 }
 BAND_COLORS = {"Good": "#86b6ef", "Normal": "#3987e5", "Bad": "#1c5cab", "Very bad": "#0d366b"}  # one blue ramp

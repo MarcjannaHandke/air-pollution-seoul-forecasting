@@ -1,6 +1,6 @@
 # All settings in one place. Paths are fixed in seoulair/data.py.
 seed: 42
-horizons: [1, 3, 6]              # forecast PM2.5 this many hours ahead
+horizons: [1, 6, 12, 24, 48]     # forecast PM2.5 this many hours ahead
 
 split:                           # by time, never random
   train_end: "2018-12-31 23:00"  # train: 2017-2018
@@ -19,9 +19,5 @@ lightgbm:
   bagging_fraction: 0.8
   bagging_freq: 1
   verbose: -1
-
-online:
-  n_models: 3                    # trees in River's adaptive random forest
-  warmup_start: "2018-10-01 00:00"
 
 alert_level: 35                  # PM2.5 above the "Normal" band (µg/m³) = "Bad" or worse

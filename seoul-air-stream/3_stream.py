@@ -1,22 +1,15 @@
-"""Step 3: after we trained the models on 2017/18 we would now simulate a livestream for time analysis.
-replay 2019 hour by hour as a live stream and stores the results in SQLite.
-We do not receive live online data but simulate it with the data subset from 2019 (hour by hour).
-We forcast 1, 3 and 6 hours. We take the features, hourly measurements, trained model and the tuned alert threshold.
+"""Step 3: replay 2019 as an hourly stream.
+The observations and precomputed features from 2019 are used to simulate a live simulation.
+A Model that predicts for a future state the current state (Persistence) provides the baseline, 
+while LightGBM returns both the PM2.5 forecast and the probability of Bad air for every district 
+and horizon.
+The batch models stay fixed during the stream, so we calculate their forecasts
+before replaying the year.
 
-We introduce two new forcastign methods in this file. Persistence and teh River online model.
-the persistence is predicting the same for the future as the current state. The River online 
-model learns during the simulated stream.
-The models persistence and LightGBM never change during the stream, because their forecasts are
-computed up front from the causal feature table.
-
-Each simulated hour:
-  1. the readings of all 25 stations arrive
-  2. the online model learns from forecasts whose target hour has now arrived (test-then-train)
-  3. every model forecasts PM2.5 for t+1, t+3, t+6
-  4. readings, forecasts and alerts go to SQLite (read by dashboard.py and 4_evaluate.py)
-
-    python 3_stream.py                                    # all of 2019, as fast as possible (~15-25 min)
-    python 3_stream.py --start 2019-02-25 --end 2019-03-10 --speed 2 --db data/demo.sqlite   # live demo
+For each simulated hour:
+  1. the readings for all 25 stations come in
+  2. forecasts and alert probabilities for every horizon
+  3. the readings, forecasts, and alerts are saved in SQLite
 """
 
 import argparse
@@ -29,78 +22,58 @@ import numpy as np
 import pandas as pd
 
 from seoulair.data import DATA, DB, MODELS, load_config
-from seoulair.models import OnlineForecaster, persistence
+from seoulair.models import persistence
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--start", default="2019-01-01 00:00")
 ap.add_argument("--end", default="2019-12-31 23:00")
-ap.add_argument("--speed", type=float, default=0, help="simulated hours per second (0 = as fast as possible)")
+ap.add_argument("--speed", type=float, default=0, help="simulated hours per second (0 runs as fast as possible)")
 ap.add_argument("--db", default=str(DB))
 args = ap.parse_args()
 cfg = load_config()
 H = cfg["horizons"]
 start, end = pd.Timestamp(args.start), pd.Timestamp(args.end)
 
-# precompute everything that does not learn during the stream
+# Precompute the fixed batch-model forecasts.
 feats = pd.read_parquet(DATA / "features.parquet")
-hourly = pd.read_parquet(DATA / "hourly.parquet", columns=["PM25"])
+period = feats[(feats["time"] >= start) & (feats["time"] <= end)]
+hourly = pd.read_parquet(DATA / "hourly.parquet", columns=["PM25"]).loc[period.index]
 alert_cut = {int(h): v for h, v in json.loads((MODELS / "alert_thresholds.json").read_text()).items()}
 
-forecasts = {}  # model -> horizon -> log forecasts for every row of `feats`
-forecasts["persistence"] = {h: persistence(feats) for h in H}
-boosters = {h: lgb.Booster(model_file=str(MODELS / f"lightgbm_h{h}.txt")) for h in H}
-forecasts["lightgbm"] = {h: boosters[h].predict(feats[boosters[h].feature_name()]) for h in H}
-
-# all tables share the (time, station) row order, so they can be stacked column-wise
-table = feats[["time", "station"]].copy()
-for model, by_h in forecasts.items():
-    for h, p in by_h.items():
-        table[f"{model}_h{h}"] = np.expm1(p)
+table = period[["time", "station"]].copy()
 table["pm25"] = hourly["PM25"].to_numpy()
+for h in H:
+    reg = lgb.Booster(model_file=str(MODELS / f"lightgbm_h{h}.txt"))
+    clf = lgb.Booster(model_file=str(MODELS / f"alert_h{h}.txt"))
+    table[f"persistence_h{h}"] = np.expm1(persistence(period))
+    table[f"lightgbm_h{h}"] = np.expm1(reg.predict(period[reg.feature_name()]))
+    table[f"prob_h{h}"] = clf.predict(period[clf.feature_name()])
 
-# the online model needs to warm up on late 2018 data without recording
-online = OnlineForecaster(cfg)
-warm = feats[(feats["time"] >= pd.Timestamp(cfg["online"]["warmup_start"])) & (feats["time"] < start)]
-print(f"warming up the online model on {warm['time'].nunique()} hours ...")
-for t, rows in warm.groupby("time"):
-    online.learn(t, table.loc[rows.index].set_index("station")["pm25"])
-    online.predict(t, rows)
-online.drifts.clear()
-
-# the stream
+# Replay the year one hour at a time.
 con = sqlite3.connect(args.db)
-for name in ("readings", "predictions", "alerts", "drift", "meta"):
+for name in ("readings", "predictions", "alerts", "drift", "meta"):  # "drift": left over from older runs
     con.execute(f"DROP TABLE IF EXISTS {name}")
 con.executescript("""
     CREATE TABLE readings (time TEXT, station INT, pm25 REAL);
     CREATE TABLE predictions (time TEXT, target_time TEXT, station INT, horizon INT, model TEXT, yhat REAL);
-    CREATE TABLE alerts (time TEXT, target_time TEXT, station INT, horizon INT, yhat REAL);
-    CREATE TABLE drift (time TEXT, horizon INT);
+    CREATE TABLE alerts (time TEXT, target_time TEXT, station INT, horizon INT, prob REAL, alert INT);
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 """)
-models = [*forecasts, "river"]
-period = feats[(feats["time"] >= start) & (feats["time"] <= end)]
 print(f"streaming {period['time'].nunique()} hours ...")
 t0 = time.time()
-for i, (t, rows) in enumerate(period.groupby("time")):
+for i, (t, now) in enumerate(table.groupby("time")):
     tick = time.time()
-    now = table.loc[rows.index].copy()
-    online.learn(t, now.set_index("station")["pm25"])          # truth for forecasts made at t-h arrives
-    for h, p in online.predict(t, rows).items():               # then forecast
-        now[f"river_h{h}"] = np.expm1(p)
-
     ts = t.strftime("%Y-%m-%d %H:%M")
-    S = now["station"].tolist()
-    con.executemany("INSERT INTO readings VALUES (?,?,?)", zip([ts] * 25, S, now["pm25"]))
+    S, n = now["station"].tolist(), len(now)
+    con.executemany("INSERT INTO readings VALUES (?,?,?)", zip([ts] * n, S, now["pm25"]))
     for h in H:
         tt = (t + pd.Timedelta(hours=h)).strftime("%Y-%m-%d %H:%M")
-        for m in models:
+        for m in ("persistence", "lightgbm"):
             con.executemany("INSERT INTO predictions VALUES (?,?,?,?,?,?)",
-                            zip([ts] * 25, [tt] * 25, S, [h] * 25, [m] * 25, now[f"{m}_h{h}"]))
-        hot = now[now[f"lightgbm_h{h}"] > alert_cut[h]]
-        con.executemany("INSERT INTO alerts VALUES (?,?,?,?,?)",
-                        zip([ts] * len(hot), [tt] * len(hot), hot["station"], [h] * len(hot), hot[f"lightgbm_h{h}"]))
-    con.executemany("INSERT INTO drift VALUES (?,?)", [(ts, h) for d, h in online.drifts if d == t])
+                            zip([ts] * n, [tt] * n, S, [h] * n, [m] * n, now[f"{m}_h{h}"]))
+        prob = now[f"prob_h{h}"]
+        con.executemany("INSERT INTO alerts VALUES (?,?,?,?,?,?)",
+                        zip([ts] * n, [tt] * n, S, [h] * n, prob, (prob > alert_cut[h]).astype(int)))
     con.execute("INSERT OR REPLACE INTO meta VALUES ('last_time', ?)", (ts,))
 
     if args.speed or i % 24 == 0:
@@ -111,5 +84,6 @@ for i, (t, rows) in enumerate(period.groupby("time")):
         time.sleep(max(0, 1 / args.speed - (time.time() - tick)))
 con.commit()
 con.execute("CREATE INDEX IF NOT EXISTS ix_pred ON predictions(station, horizon, target_time)")
+con.execute("CREATE INDEX IF NOT EXISTS ix_alert ON alerts(time, horizon)")
 con.commit()
 print(f"done in {time.time() - t0:.0f} s -> {args.db}")

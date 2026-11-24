@@ -1,6 +1,6 @@
-"""Step 1: download the data, clean it, and build the feature table.
-Parquet is faster for tabular data, therefore we transform the csv files to parquet files.
-Writes data/hourly.parquet, data/features.parquet, data/stations.parquet, data/items.parquet
+"""Step 1: download the data, remove invalid readings, and build the features.
+We save the cleaned hourly observations and final feature table as Parquet files
+because they load much faster than CSVs.
 """
 
 from seoulair.data import DATA, POLLUTANTS, clean, download, load_config, load_raw

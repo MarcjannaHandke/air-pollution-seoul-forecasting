@@ -1,9 +1,9 @@
-"""Features for forecasting.
+"""Feature engineering for the forecasting models.
 
-Rule: a feature at hour t uses only readings at hours <= t (shift by k >= 0, trailing
-rolling windows, forward-fill). Only the targets y_h* look ahead.
-tests/test_pipeline.py proves this, which is why features can be computed once for all
-years and then replayed as a stream.
+At time t, every feature uses readings from t or earlier. I use lagged values,
+trailing rolling windows, and forward-filling. Only the y_h* target columns
+look ahead. The pipeline test checks this so the features can be computed once
+and then replayed safely through the simulated stream.
 """
 
 import numpy as np
@@ -14,15 +14,29 @@ from seoulair.data import POLLUTANTS
 
 def neighbours(stations, k):
     """The k nearest stations of every station (straight-line distance on the map)."""
-    xy = stations[["lat", "lon"]].to_numpy() * [111.0, 88.0]  # degrees -> km at Seoul's latitude
+    xy = stations[["lat", "lon"]].to_numpy() * [111.0, 88.0]  # Convert coordinates to approximate kilometres.
     dist = np.linalg.norm(xy[:, None] - xy[None, :], axis=-1)
     np.fill_diagonal(dist, np.inf)
     codes = stations["station"].to_numpy()
     return {codes[i]: list(codes[np.argsort(dist[i])[:k]]) for i in range(len(codes))}
 
 
+def side_neighbours(stations, k, side):
+    """The k nearest stations that lie west (or east) of each station; empty for the outermost ones."""
+    lon = stations["lon"].to_numpy()
+    xy = stations[["lat", "lon"]].to_numpy() * [111.0, 88.0]
+    dist = np.linalg.norm(xy[:, None] - xy[None, :], axis=-1)
+    codes = stations["station"].to_numpy()
+    out = {}
+    for i in range(len(codes)):
+        on_side = lon < lon[i] if side == "west" else lon > lon[i]
+        idx = np.where(on_side)[0]
+        out[codes[i]] = list(codes[idx[np.argsort(dist[i, idx])][:k]])
+    return out
+
+
 def to_long(frames, times, codes):
-    """{name: wide (time x station) frame} -> long table ordered by (time, station)."""
+    """Convert wide station frames into a long, ordered table."""
     out = pd.DataFrame({"time": np.repeat(times, len(codes)), "station": np.tile(codes, len(times))})
     for name, w in frames.items():
         out[name] = w.to_numpy(dtype="float32").reshape(-1)
@@ -30,7 +44,7 @@ def to_long(frames, times, codes):
 
 
 def build_features(df, stations, cfg):
-    """One row per station-hour: PM2.5 history, other pollutants, neighbours, calendar, targets."""
+    """Create one row per station-hour with pollutant history, spatial features, calendar fields, and targets."""
     codes = np.sort(stations["station"].to_numpy())
     wide = {p: df.pivot(index="time", columns="station", values=p)[codes] for p in POLLUTANTS}
     pm = wide["PM25"].ffill(limit=cfg["features"]["ffill_limit"])
@@ -55,8 +69,14 @@ def build_features(df, stations, cfg):
     f["nb_pm_change_3"] = nb.diff(3)
     f["city_pm_mean"] = city
     f["city_pm_change_3"] = city.diff(3)
+    # Add western and eastern neighbour features so the model can learn directional effects.
+    for side in ("west", "east"):
+        sn = side_neighbours(stations, cfg["features"]["n_neighbours"], side)
+        m = pd.DataFrame({s: pm[sn[s]].mean(axis=1) if sn[s] else np.nan for s in codes}, index=pm.index)
+        f[f"{side}_pm_mean"] = m
+        f[f"{side}_pm_change_3"] = m.diff(3)
 
-    y = np.log1p(wide["PM25"])  # targets use the unfilled clean value
+    y = np.log1p(wide["PM25"])  # Targets use the original clean reading, not a forward-filled value.
     for h in cfg["horizons"]:
         f[f"y_h{h}"] = y.shift(-h)
 
@@ -68,11 +88,11 @@ def build_features(df, stations, cfg):
 
 
 def feature_columns(feats):
-    """Model inputs: everything except ids and targets."""
-    return [c for c in feats.columns if c not in ("time", "station") and not c.startswith("y_h")]
+    """Return the input columns, excluding time, station, and target fields."""
+    return [c for c in feats.columns if c not in ("time", "station") and not c.startswith(("y_h", "bad_h"))]
 
 
 def split(df, cfg):
-    """Chronological train / validation / test."""
+    """Split the data chronologically into training, validation, and test periods."""
     t1, t2 = pd.Timestamp(cfg["split"]["train_end"]), pd.Timestamp(cfg["split"]["val_end"])
     return df[df["time"] <= t1], df[(df["time"] > t1) & (df["time"] <= t2)], df[df["time"] > t2]

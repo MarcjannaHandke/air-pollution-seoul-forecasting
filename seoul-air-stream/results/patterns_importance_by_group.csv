@@ -1,0 +1,8 @@
+,h1,h6,h12,h24,h48
+PM2.5 at the station now (lag 0-2),85.5,14.9,9.2,31.8,10.4
+"PM2.5 history (lags, rolling stats)",1.2,5.0,13.7,11.2,21.2
+City-wide PM2.5,9.8,71.0,58.6,24.6,6.8
+Nearby / west / east districts,1.8,0.3,0.3,0.5,0.8
+Other pollutants,0.9,3.2,6.9,10.8,12.6
+"Calendar (hour, weekday, month)",0.2,4.5,10.2,19.8,46.2
+District identity,0.6,1.1,1.2,1.3,2.0

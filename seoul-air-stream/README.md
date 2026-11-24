@@ -1,6 +1,8 @@
 # Seoul Air Stream
 
-Forecasting fine dust (PM2.5) 1, 3 and 6 hours ahead for Seoul's 25 districts on a live data stream.
+A data analysis of fine dust (PM2.5) in Seoul's 25 districts, with an AI forecast inside it: PM2.5 and the chance of
+"Bad" air 1, 6, 12, 24 and 48 hours ahead, replayed as a live stream with a forecast map, and an analysis of which
+patterns drive the forecast.
 **New to the project? Read [PROJECT_GUIDE.md](PROJECT_GUIDE.md) first.**
 
 ## Setup (once)
@@ -18,11 +20,12 @@ pip install -r requirements.txt
 | Step | Command | Time | Output |
 |---|---|---|---|
 | 1 | `python 1_prepare.py` | ~15 s | downloads the data, cleans it, builds features → `data/` |
-| 2 | `python 2_train.py` | ~3 min | LightGBM (one per horizon), alert thresholds → `models/` |
-| 3 | `python 3_stream.py` | ~15–25 min | replays all of 2019 hour by hour → `data/stream.sqlite` |
-| 4 | `python 4_evaluate.py` | ~1 min | all result tables → `results/summary.md` + CSVs |
-| 5 | `python 5_figures.py` | ~30 s | charts → `results/figures/` |
-| – | `python -m pytest` | ~5 s | tests (leakage, cleaning, online learning order) |
+| 2 | `python 2_train.py` | ~4 min | per horizon: LightGBM forecast + alert model, alert cut-offs → `models/` |
+| 3 | `python 3_stream.py` | ~1 min | replays all of 2019 hour by hour → `data/stream.sqlite` |
+| 4 | `python 4_evaluate.py` | ~1 min | forecast and alert results → `results/summary.md` + CSVs |
+| 5 | `python 5_figures.py` | ~30 s | figures 1, 5, 6 (timeline, alerts, worst episode) → `results/figures/` |
+| 6 | `python 6_patterns.py` | ~1 min | pattern analysis → `results/patterns.md` + figures 2–4 |
+| – | `python -m pytest` | ~5 s | tests (leakage, cleaning, targets, west/east neighbours, alert targets) |
 
 ## Live demo (two terminals)
 

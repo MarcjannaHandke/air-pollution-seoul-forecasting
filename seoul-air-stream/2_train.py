@@ -1,10 +1,15 @@
-"""Step 2: we train the batch models on 2017-2018, and tune on 2019 H1.
-The models are set up in seoulair/models.py and trained in this file.
-The feature engeneering was done in seoulair/features.py, features are selected here.
+"""Step 2: train the batch models and tune the alert settings.
 
-Resulting models, the alert threshold and the feature importance are written in:
-models/lightgbm_h*.txt,
-models/alert_thresholds.json, results/feature_importance.csv
+We trained the batch models on 2017-2018 and used January-June 2019 to tune the
+alert thresholds. The feature table was built in the previous step, while the
+model definitions live in seoulair/models.py.
+
+For each forecast horizon we train two LightGBM models using the same inputs:
+  - one estimates the PM2.5 value at t+h;
+  - one estimates the probability that PM2.5 at t+h is "Bad" or worse.
+
+The script saves both models, the tuned thresholds, and feature importance
+scores for comparison and evaluation.
 """
 
 import json
@@ -14,33 +19,37 @@ import pandas as pd
 
 from seoulair.data import DATA, MODELS, RESULTS, load_config
 from seoulair.features import feature_columns, split
-from seoulair.models import train_lightgbm
+from seoulair.models import add_alert_targets, train_lightgbm
 
 cfg = load_config()
 MODELS.mkdir(exist_ok=True)
 RESULTS.mkdir(exist_ok=True)
-feats = pd.read_parquet(DATA / "features.parquet")
+feats = add_alert_targets(pd.read_parquet(DATA / "features.parquet"), cfg)
 train, val, _ = split(feats, cfg)
-train = train[train["time"] <= train["time"].max() - pd.Timedelta(hours=max(cfg["horizons"]))]  # targets stay in 2018
-
-# LightGBM: one model per horizon
-importance, boosters = {}, {}
+train = train[train["time"] <= train["time"].max() - pd.Timedelta(hours=max(cfg["horizons"]))]  # keep target dates in 2018
 cols = ["station", *feature_columns(feats)]
-for h in cfg["horizons"]:
-    boosters[h] = train_lightgbm(train, val, cols, h, cfg)
-    boosters[h].save_model(str(MODELS / f"lightgbm_h{h}.txt"))
-    print(f"lightgbm h={h}: {boosters[h].best_iteration} trees")
-    importance[f"h{h}"] = pd.Series(boosters[h].feature_importance("gain"), index=cols)
-pd.DataFrame(importance).sort_values("h1", ascending=False).to_csv(RESULTS / "feature_importance.csv")
 
-# Alert threshold: the forecast level that best separates "Bad" hours (F1) on the validation period.
-# Forecasts of log values are pulled towards typical levels, so the best cut-off is below 35 µg/m³.
+importance = {"forecast": {}, "alert": {}}
 thresholds = {}
 for h in cfg["horizons"]:
-    v = val[val[f"y_h{h}"].notna()]
-    pred = np.expm1(boosters[h].predict(v[boosters[h].feature_name()], num_iteration=boosters[h].best_iteration))
-    bad = np.expm1(v[f"y_h{h}"]) > cfg["alert_level"]
-    f1 = {c: 2 * ((pred > c) & bad).sum() / ((pred > c).sum() + bad.sum()) for c in range(20, 41)}
+    # Fit the PM2.5 regression model.
+    reg = train_lightgbm(train, val, cols, f"y_h{h}", cfg)
+    reg.save_model(str(MODELS / f"lightgbm_h{h}.txt"))
+    importance["forecast"][f"h{h}"] = pd.Series(reg.feature_importance("gain"), index=cols)
+
+    # Fit the model that estimates the chance of Bad air.
+    clf = train_lightgbm(train, val, cols, f"bad_h{h}", cfg, objective="binary")
+    clf.save_model(str(MODELS / f"alert_h{h}.txt"))
+    importance["alert"][f"h{h}"] = pd.Series(clf.feature_importance("gain"), index=cols)
+
+    # Choose the probability cut-off with the best F1 score on validation data.
+    v = val[val[f"bad_h{h}"].notna()]
+    prob, bad = clf.predict(v[cols], num_iteration=clf.best_iteration), v[f"bad_h{h}"].to_numpy() == 1
+    f1 = {round(c, 2): 2 * ((prob > c) & bad).sum() / ((prob > c).sum() + bad.sum()) for c in np.arange(0.05, 0.95, 0.05)}
     thresholds[h] = max(f1, key=f1.get)
-    print(f"alert threshold h={h}: forecast > {thresholds[h]} µg/m³ (validation F1 {f1[thresholds[h]]:.3f})")
+    print(f"h={h:>2}: forecast {reg.best_iteration} trees, alert {clf.best_iteration} trees, "
+          f"alert if probability > {thresholds[h]:.2f} (validation F1 {f1[thresholds[h]]:.3f})")
+
 (MODELS / "alert_thresholds.json").write_text(json.dumps(thresholds))
+for kind, name in (("forecast", "feature_importance.csv"), ("alert", "alert_feature_importance.csv")):
+    pd.DataFrame(importance[kind]).sort_values("h1", ascending=False).to_csv(RESULTS / name)
