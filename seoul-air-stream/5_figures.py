@@ -14,16 +14,18 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from seoulair.data import DATA, DB, RESULTS, load_config
+from seoulair.data import DATA, load_config, load_run_paths
 from seoulair.style import ALERT, BAND_COLORS, MODEL_COLORS, MODEL_NAMES, MUTED, matplotlib_style
 
 cfg = load_config()
+_, _, results_dir = load_run_paths()
 H = cfg["horizons"]
 LONG = max(H)
 matplotlib_style()
-OUT = RESULTS / "figures"
+OUT = results_dir / "figures"
 OUT.mkdir(parents=True, exist_ok=True)
 hourly = pd.read_parquet(DATA / "hourly.parquet", columns=["time", "station", "PM25"])
+TEST_YEAR = pd.Timestamp(cfg["split"]["test_start"]).year
 
 
 def save(fig, name):
@@ -40,15 +42,16 @@ ax.plot(daily.index, daily.rolling(30, center=True).mean(), color=MODEL_COLORS["
 ax.axhline(cfg["alert_level"], color=ALERT, ls=":", lw=1)
 ax.annotate("'Bad' above 35 µg/m³", (1.0, cfg["alert_level"]), xycoords=("axes fraction", "data"),
             xytext=(4, 0), textcoords="offset points", va="center", color="#52514e", fontsize=9)
-ax.set(ylabel="PM2.5 (µg/m³), city mean", title="Seoul PM2.5 2017–2019: a fine-dust season every winter and spring")
+ax.set(ylabel="PM2.5 (µg/m³), city mean",
+       title=f"Seoul PM2.5 {hourly['time'].dt.year.min()}–{hourly['time'].dt.year.max()}: a fine-dust season every winter and spring")
 ax.legend(loc="upper right")
 save(fig, "fig1_timeline")
 
 # Plot the forecast and alert results produced by the stream and evaluation steps.
-if (RESULTS / "worst_days.csv").exists():
-    worst = pd.read_csv(RESULTS / "worst_days.csv")["day"].iloc[0]
+if (results_dir / "worst_days.csv").exists():
+    worst = pd.read_csv(results_dir / "worst_days.csv")["day"].iloc[0]
     lo, hi = pd.Timestamp(worst) - pd.Timedelta(days=3), pd.Timestamp(worst) + pd.Timedelta(days=2)
-    con = sqlite3.connect(DB)
+    con = sqlite3.connect(results_dir / "stream.sqlite")
     p = pd.read_sql("SELECT target_time, model, yhat FROM predictions WHERE station = 101 AND horizon = 24 "
                     "AND target_time BETWEEN ? AND ?", con, params=(str(lo), str(hi)), parse_dates=["target_time"])
     o = hourly[(hourly["station"] == 101) & hourly["time"].between(lo, hi)]
@@ -58,12 +61,12 @@ if (RESULTS / "worst_days.csv").exists():
         d = p[p["model"] == model]
         ax.plot(d["target_time"], d["yhat"], color=MODEL_COLORS[model], lw=1.5, label=f"{MODEL_NAMES[model]}, 24 h ahead")
     ax.axhline(cfg["alert_level"], color=ALERT, ls=":", lw=1)
-    ax.set(ylabel="PM2.5 (µg/m³)", title=f"Worst fine-dust day of 2019 ({worst}), Jongno-gu: forecasts made 24 h earlier")
+    ax.set(ylabel="PM2.5 (µg/m³)", title=f"Worst fine-dust day of {pd.Timestamp(worst).year} ({worst}), Jongno-gu: forecasts made 24 h earlier")
     ax.legend(ncol=3, fontsize=9)
     save(fig, "fig6_worst_episode")
 
-    a = pd.read_csv(RESULTS / "alerts_test_2019H2.csv")
-    c = pd.read_csv(RESULTS / "alert_calibration.csv")
+    a = pd.read_csv(results_dir / f"alerts_test_{TEST_YEAR}.csv")
+    c = pd.read_csv(results_dir / "alert_calibration.csv")
     methods = {"PM2.5 now > 35": MODEL_COLORS["persistence"], "forecast > 35": BAND_COLORS["Good"],
                "alert model: probability > tuned cut-off": MODEL_COLORS["lightgbm"]}
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(12, 4))

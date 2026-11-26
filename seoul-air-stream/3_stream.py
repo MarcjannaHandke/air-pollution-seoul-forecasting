@@ -1,5 +1,5 @@
-"""Step 3: replay 2019 as an hourly stream.
-The observations and precomputed features from 2019 are used to simulate a live simulation.
+"""Step 3: replay the configured test period as an hourly stream.
+The observations and precomputed features from the test period simulate a live stream.
 A Model that predicts for a future state the current state (Persistence) provides the baseline, 
 while LightGBM returns both the PM2.5 forecast and the probability of Bad air for every district 
 and horizon.
@@ -21,35 +21,42 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-from seoulair.data import DATA, DB, MODELS, load_config
+from seoulair.data import DATA, load_config, load_run_paths
 from seoulair.models import persistence
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--start", default="2019-01-01 00:00")
-ap.add_argument("--end", default="2019-12-31 23:00")
+ap.add_argument("--start", help="override the configured test start")
+ap.add_argument("--end", help="override the configured test end")
 ap.add_argument("--speed", type=float, default=0, help="simulated hours per second (0 runs as fast as possible)")
-ap.add_argument("--db", default=str(DB))
+ap.add_argument("--db", help="override the run-specific SQLite database path")
 args = ap.parse_args()
 cfg = load_config()
+run_id, model_dir, results_dir = load_run_paths()
+args.db = args.db or str(results_dir / "stream.sqlite")
 H = cfg["horizons"]
-start, end = pd.Timestamp(args.start), pd.Timestamp(args.end)
+start = pd.Timestamp(args.start or cfg["split"]["test_start"])
+end = pd.Timestamp(args.end or cfg["split"]["test_end"])
+if end < start:
+    raise ValueError("stream end must be on or after stream start")
 
 # Precompute the fixed batch-model forecasts.
 feats = pd.read_parquet(DATA / "features.parquet")
 period = feats[(feats["time"] >= start) & (feats["time"] <= end)]
+if period.empty:
+    raise ValueError(f"No feature rows found between {start} and {end}")
 hourly = pd.read_parquet(DATA / "hourly.parquet", columns=["PM25"]).loc[period.index]
-alert_cut = {int(h): v for h, v in json.loads((MODELS / "alert_thresholds.json").read_text()).items()}
+alert_cut = {int(h): v for h, v in json.loads((model_dir / "alert_thresholds.json").read_text()).items()}
 
 table = period[["time", "station"]].copy()
 table["pm25"] = hourly["PM25"].to_numpy()
 for h in H:
-    reg = lgb.Booster(model_file=str(MODELS / f"lightgbm_h{h}.txt"))
-    clf = lgb.Booster(model_file=str(MODELS / f"alert_h{h}.txt"))
+    reg = lgb.Booster(model_file=str(model_dir / f"lightgbm_h{h}.txt"))
+    clf = lgb.Booster(model_file=str(model_dir / f"alert_h{h}.txt"))
     table[f"persistence_h{h}"] = np.expm1(persistence(period))
     table[f"lightgbm_h{h}"] = np.expm1(reg.predict(period[reg.feature_name()]))
     table[f"prob_h{h}"] = clf.predict(period[clf.feature_name()])
 
-# Replay the year one hour at a time.
+# Replay the test period one hour at a time.
 con = sqlite3.connect(args.db)
 for name in ("readings", "predictions", "alerts", "drift", "meta"):  # "drift": left over from older runs
     con.execute(f"DROP TABLE IF EXISTS {name}")
@@ -86,4 +93,4 @@ con.commit()
 con.execute("CREATE INDEX IF NOT EXISTS ix_pred ON predictions(station, horizon, target_time)")
 con.execute("CREATE INDEX IF NOT EXISTS ix_alert ON alerts(time, horizon)")
 con.commit()
-print(f"done in {time.time() - t0:.0f} s -> {args.db}")
+print(f"done in {time.time() - t0:.0f} s -> run {run_id}: {args.db}")

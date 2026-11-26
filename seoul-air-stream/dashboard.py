@@ -1,8 +1,8 @@
 """Streamlit dashboard for the simulated live forecast.
 
 This app reads the SQLite stream produced by 3_stream.py and refreshes every
-two seconds. It uses data/stream.sqlite by default or a custom database through
-the --db option.
+two seconds. It uses the active run's database by default or a custom database
+through the --db option.
 """
 
 import argparse
@@ -12,12 +12,19 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from seoulair.data import DATA, DB, load_config
+from seoulair.data import ACTIVE_RUN_FILE, DATA, DB, load_config, load_run_paths
 from seoulair.style import ALERT, BAND_COLORS, MODEL_COLORS, MODEL_NAMES, MUTED
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--db", default=str(DB))
-db = ap.parse_args().db
+ap.add_argument("--db", help="override the SQLite database path")
+args = ap.parse_args()
+if args.db:
+    db = args.db
+elif ACTIVE_RUN_FILE.is_file():
+    _, _, results_dir = load_run_paths()
+    db = str(results_dir / "stream.sqlite")
+else:
+    db = str(DB)
 H = load_config()["horizons"]
 st.set_page_config(page_title="Seoul PM2.5 forecast", layout="wide")
 stations = pd.read_parquet(DATA / "stations.parquet")

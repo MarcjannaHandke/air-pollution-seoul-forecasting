@@ -37,14 +37,48 @@ def side_neighbours(stations, k, side):
 
 def to_long(frames, times, codes):
     """Convert wide station frames into a long, ordered table."""
-    out = pd.DataFrame({"time": np.repeat(times, len(codes)), "station": np.tile(codes, len(times))})
+    columns = {"time": np.repeat(times, len(codes)), "station": np.tile(codes, len(times))}
     for name, w in frames.items():
-        out[name] = w.to_numpy(dtype="float32").reshape(-1)
-    return out
+        columns[name] = w.to_numpy(dtype="float32").reshape(-1)
+    return pd.DataFrame(columns)
 
 
-def build_features(df, stations, cfg):
-    """Create one row per station-hour with pollutant history, spatial features, calendar fields, and targets."""
+def weather_features(weather, times):
+    """City-wide weather inputs (the same for every district), using only weather up to hour t.
+
+    Wind is split into two components instead of a raw angle (359° and 1° are almost the same wind):
+    wx_wind_from_west > 0 means wind blowing from the west towards the east; likewise from the south.
+    """
+    w = weather.set_index("time").reindex(times)
+    rad = np.deg2rad(w["wind_dir"])
+    return {
+        "wx_wind_from_west": -w["wind_speed"] * np.sin(rad),
+        "wx_wind_from_south": -w["wind_speed"] * np.cos(rad),
+        "wx_wind_speed": w["wind_speed"],
+        "wx_wind_speed_mean_24": w["wind_speed"].rolling(24, min_periods=12).mean(),
+        "wx_rain_6h": w["rain"].rolling(6, min_periods=1).sum(),
+        "wx_rain_24h": w["rain"].rolling(24, min_periods=1).sum(),
+        "wx_humidity": w["humidity"],
+        "wx_temperature": w["temperature"],
+        "wx_pressure_change_24": w["pressure"].diff(24),
+        "wx_mixing_height": w["mixing_height"],
+        "wx_mixing_height_mean_24": w["mixing_height"].rolling(24, min_periods=12).mean(),
+    }
+
+
+def build_features(df, stations, cfg, weather=None):
+    """Create one row per station-hour with pollutant history, spatial features, calendar fields, and targets.
+
+    weather: optional hourly weather table. Future weather, when enabled, is actual target-hour weather for
+        idealized oracle experiments, not an operational forecast.
+    """
+    use_weather = cfg["features"].get("weather", True)
+    use_future_weather = cfg["features"].get("future_weather", False)
+    if use_future_weather and not use_weather:
+        raise ValueError("features.future_weather requires features.weather to be enabled")
+    if use_future_weather and weather is None:
+        raise ValueError("features.future_weather requires weather data")
+
     codes = np.sort(stations["station"].to_numpy())
     wide = {p: df.pivot(index="time", columns="station", values=p)[codes] for p in POLLUTANTS}
     pm = wide["PM25"].ffill(limit=cfg["features"]["ffill_limit"])
@@ -75,6 +109,17 @@ def build_features(df, stations, cfg):
         m = pd.DataFrame({s: pm[sn[s]].mean(axis=1) if sn[s] else np.nan for s in codes}, index=pm.index)
         f[f"{side}_pm_mean"] = m
         f[f"{side}_pm_change_3"] = m.diff(3)
+    if weather is not None and use_weather:
+        weather_values = weather_features(weather, pm.index)
+        for name, series in weather_values.items():
+            f[name] = pd.DataFrame({s: series for s in codes}, index=pm.index)
+        if use_future_weather:
+            for h in cfg["horizons"]:
+                for name, series in weather_values.items():
+                    future = series.shift(-h)
+                    f[f"wx_future_h{h}_{name[3:]}"] = pd.DataFrame(
+                        {s: future for s in codes}, index=pm.index
+                    )
 
     y = np.log1p(wide["PM25"])  # Targets use the original clean reading, not a forward-filled value.
     for h in cfg["horizons"]:
@@ -87,12 +132,33 @@ def build_features(df, stations, cfg):
     return out
 
 
-def feature_columns(feats):
-    """Return the input columns, excluding time, station, and target fields."""
-    return [c for c in feats.columns if c not in ("time", "station") and not c.startswith(("y_h", "bad_h"))]
+def feature_columns(feats, horizon=None):
+    """Return common inputs and, optionally, oracle weather for one forecast horizon."""
+    columns = [
+        c for c in feats.columns
+        if c not in ("time", "station") and not c.startswith(("y_h", "bad_h"))
+    ]
+    future_prefix = "wx_future_h"
+    if horizon is None:
+        return [c for c in columns if not c.startswith(future_prefix)]
+    selected_prefix = f"{future_prefix}{horizon}_"
+    return [
+        c for c in columns
+        if not c.startswith(future_prefix) or c.startswith(selected_prefix)
+    ]
 
 
 def split(df, cfg):
-    """Split the data chronologically into training, validation, and test periods."""
+    """Split chronologically, keeping each partition's targets inside its time window."""
+    train_start = pd.Timestamp(cfg["split"]["train_start"])
     t1, t2 = pd.Timestamp(cfg["split"]["train_end"]), pd.Timestamp(cfg["split"]["val_end"])
-    return df[df["time"] <= t1], df[(df["time"] > t1) & (df["time"] <= t2)], df[df["time"] > t2]
+    test_start, test_end = pd.Timestamp(cfg["split"]["test_start"]), pd.Timestamp(cfg["split"]["test_end"])
+    lookahead = pd.Timedelta(hours=max(cfg["horizons"]))
+    if train_start > t1 - lookahead:
+        raise ValueError("training start must leave room for the maximum forecast horizon before train_end")
+    if test_start <= t2 or test_end < test_start:
+        raise ValueError("test period must follow validation and have a nonnegative duration")
+    train = df[df["time"].between(train_start, t1 - lookahead)]
+    val = df[(df["time"] > t1) & (df["time"] <= t2 - lookahead)]
+    test = df[df["time"].between(test_start, test_end)]
+    return train, val, test

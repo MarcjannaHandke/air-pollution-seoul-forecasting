@@ -1,9 +1,10 @@
 """Step 1: download the data, remove invalid readings, and build the features.
+Hourly weather for Seoul comes from Open-Meteo (free, no key) and is joined by hour.
 We save the cleaned hourly observations and final feature table as Parquet files
 because they load much faster than CSVs.
 """
 
-from seoulair.data import DATA, POLLUTANTS, clean, download, load_config, load_raw
+from seoulair.data import DATA, POLLUTANTS, clean, download, download_weather, load_config, load_raw
 from seoulair.features import build_features
 
 cfg = load_config()
@@ -19,5 +20,8 @@ print("station-hours per status code:", hourly["fault_code"].value_counts().sort
 hourly.to_parquet(DATA / "hourly.parquet", index=False)
 stations.to_parquet(DATA / "stations.parquet", index=False)
 items.to_parquet(DATA / "items.parquet", index=False)
-build_features(hourly, stations, cfg).to_parquet(DATA / "features.parquet", index=False)
+weather = download_weather(hourly["time"].min(), hourly["time"].max())
+print(f"weather: {len(weather):,} hours, {int(weather.isna().sum().sum())} missing values (Open-Meteo / ERA5)")
+weather.to_parquet(DATA / "weather.parquet", index=False)
+build_features(hourly, stations, cfg, weather).to_parquet(DATA / "features.parquet", index=False)
 print("saved to", DATA)

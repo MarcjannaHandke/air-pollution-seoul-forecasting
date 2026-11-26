@@ -32,6 +32,18 @@ def train_lightgbm(train, val, cols, target, cfg, objective="l2"):
     )
 
 
+def refit_lightgbm(data, cols, target, cfg, num_boost_round, objective="l2"):
+    """Refit on all available historical rows using the iteration count selected on validation."""
+    fit = data[data[target].notna()]
+    if fit.empty:
+        raise ValueError(f"No training rows with a known {target} target")
+    params = {**cfg["lightgbm"], "objective": objective, "seed": cfg["seed"]}
+    return lgb.train(
+        params, lgb.Dataset(fit[cols], fit[target], categorical_feature=["station"]),
+        num_boost_round=num_boost_round,
+    )
+
+
 def add_alert_targets(feats, cfg):
     """Add bad_h{h}: 1 for an above-threshold reading, 0 otherwise, or NaN if unknown."""
     for h in cfg["horizons"]:
