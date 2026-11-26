@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import seoulair.data as data_module  # noqa: E402
 from seoulair.data import POLLUTANTS, clean, load_air_hour, load_config  # noqa: E402
 from seoulair.features import build_features, feature_columns, side_neighbours, split, weather_features  # noqa: E402
-from seoulair.models import add_alert_targets, refit_lightgbm  # noqa: E402
+from seoulair.models import _lightgbm_params, add_alert_targets, refit_lightgbm  # noqa: E402
 
 CFG = load_config()
 
@@ -228,6 +228,27 @@ def test_refit_lightgbm_uses_selected_round_count():
     model = refit_lightgbm(data, ["station", "x"], "target", cfg, num_boost_round=3)
 
     assert model.current_iteration() == 3
+
+
+def test_lightgbm_auto_device_uses_gpu_when_available(monkeypatch):
+    monkeypatch.setattr("seoulair.models._gpu_available", lambda: True)
+    cfg = {"seed": 42, "lightgbm": {"device_type": "auto", "learning_rate": 0.1}}
+
+    params = _lightgbm_params(cfg, "binary")
+
+    assert params["device_type"] == "gpu"
+    assert params["objective"] == "binary"
+
+
+def test_lightgbm_auto_device_falls_back_to_cpu(monkeypatch):
+    monkeypatch.setattr("seoulair.models._gpu_available", lambda: False)
+    cfg = {"seed": 42, "lightgbm": {"device_type": "auto", "learning_rate": 0.1}}
+
+    params = _lightgbm_params(cfg, "l2")
+
+    assert params["device_type"] == "cpu"
+    assert params["objective"] == "l2"
+    assert cfg["lightgbm"]["device_type"] == "auto"
 
 
 def test_features_never_use_the_future(data, weather):

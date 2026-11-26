@@ -3,8 +3,8 @@ seed: 42
 horizons: [1, 6, 12, 24, 48]     # forecast PM2.5 this many hours ahead
 
 split:                           # chronological tuning, refit, and holdout test
-  train_start: "2013-01-01 00:00" # first timestamp considered for training/refit
-  train_end: "2017-12-31 23:00"   # initial fit: 2013-2017
+  train_start: "2010-01-01 00:00" # first timestamp considered for training/refit
+  train_end: "2017-12-31 23:00"   # initial fit: 2010-2017
   val_end: "2018-12-31 23:00"     # validation and alert tuning: 2018; final refit includes 2018
   test_start: "2019-01-01 00:00"
   test_end: "2019-12-31 23:00"
@@ -13,10 +13,11 @@ features:
   lags: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 47, 167]
   ffill_limit: 6                 # fill gaps up to 6 h with the last value (never interpolate: that uses the future)
   n_neighbours: 4                # nearest stations used for spatial features
-  weather: true                  # add Open-Meteo weather inputs (set false to compare without weather)
+  weather: false                  # add Open-Meteo weather inputs (set false to compare without weather)
   future_weather: false          # oracle only: use actual ERA5 weather at each forecast target hour
 
 lightgbm:
+  device_type: auto               # auto tries OpenCL GPU, then falls back to CPU; or set cpu/gpu
   learning_rate: 0.05
   num_leaves: 63
   min_data_in_leaf: 100

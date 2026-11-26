@@ -46,8 +46,10 @@ Kaggle [Air Pollution in Seoul](https://www.kaggle.com/datasets/bappekim/air-pol
 Plaza): hourly SO2, NO2, O3, CO, PM10 and PM2.5 at 25 stations, 2017–2019, with instrument status codes.
 `1_prepare.py` downloads the 20 MB zip automatically; no Kaggle account is needed.
 Any `data/raw/AIR_HOUR_YYYY.csv` files are normalized from long format and used instead of the legacy source for
-their matching years when `1_prepare.py` runs. The model uses 2013–2017 for early stopping, 2018 for validation and
+their matching years when `1_prepare.py` runs. The model uses 2010–2017 for early stopping, 2018 for validation and
 alert-threshold tuning, refits through 2018, and tests on 2019. Edit `split` in `config.yaml` to change these years.
+LightGBM uses `device_type: auto` by default: it probes the OpenCL GPU backend once and falls back to CPU when no
+compatible GPU is available. Set it to `cpu` or `gpu` to select a device explicitly.
 
 Weather: hourly temperature, humidity, rain, pressure, wind and mixing height for central Seoul from the
 [Open-Meteo historical weather API](https://open-meteo.com/en/docs/historical-weather-api) (ERA5 reanalysis),

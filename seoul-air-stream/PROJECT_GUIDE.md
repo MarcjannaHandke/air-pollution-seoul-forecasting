@@ -107,7 +107,7 @@ All reusable logic lives in the package `seoulair/`. The numbered scripts only c
    that no past feature changes. By default, the model only sees weather up to the forecast hour. For an explicitly
    idealized oracle experiment, `features.future_weather: true` adds actual ERA5 weather at each target hour. This
    uses information unavailable at prediction time and must not be presented as an operational forecast.
-2. **Split by time, never randomly.** With the current `config.yaml`, use 2013–2017 to choose the boosting iteration
+2. **Split by time, never randomly.** With the current `config.yaml`, use 2010–2017 to choose the boosting iteration
    count, validate and tune alert thresholds on 2018, then refit through 2018. Keep 2019 untouched for the final test.
    Rows at each training/validation boundary are limited so their targets do not cross into the next period. Edit
    `split` in `config.yaml` to choose different dates. A random split would leak future information into training and

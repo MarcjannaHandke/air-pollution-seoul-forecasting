@@ -8,8 +8,47 @@ prediction and alert classification. LightGBM is a good fit because the inputs
 are mixed tabular features and missing values are common.
 """
 
+from functools import lru_cache
+
 import lightgbm as lgb
 import numpy as np
+
+
+@lru_cache(maxsize=1)
+def _gpu_available():
+    """Check once whether this LightGBM build can train on an OpenCL GPU."""
+    x = np.arange(32, dtype=np.float32).reshape(-1, 1)
+    y = np.arange(32, dtype=np.float32)
+    try:
+        lgb.train(
+            {
+                "objective": "regression",
+                "device_type": "gpu",
+                "verbosity": -1,
+                "min_data_in_leaf": 1,
+                "max_bin": 15,
+            },
+            lgb.Dataset(x, label=y),
+            num_boost_round=1,
+        )
+    except lgb.basic.LightGBMError as exc:
+        print(f"LightGBM GPU unavailable ({exc}); using CPU.")
+        return False
+    print("LightGBM GPU available; using GPU.")
+    return True
+
+
+def _lightgbm_params(cfg, objective):
+    """Resolve the configured device and return parameters for one LightGBM model."""
+    configured_device = cfg["lightgbm"].get("device_type", "auto")
+    if configured_device not in {"auto", "cpu", "gpu"}:
+        raise ValueError("lightgbm.device_type must be 'auto', 'cpu', or 'gpu'")
+    device = configured_device
+    if device == "auto":
+        device = "gpu" if _gpu_available() else "cpu"
+    params = {k: v for k, v in cfg["lightgbm"].items() if k != "device_type"}
+    return {**params, "objective": objective, "seed": cfg["seed"], "device_type": device}
+
 
 # Baseline model
 def persistence(feats):
@@ -24,7 +63,7 @@ def train_lightgbm(train, val, cols, target, cfg, objective="l2"):
     I use objective="l2" for PM2.5 values and objective="binary" for Bad-air probability.
     """
     tr, va = train[train[target].notna()], val[val[target].notna()]
-    params = {**cfg["lightgbm"], "objective": objective, "seed": cfg["seed"]}
+    params = _lightgbm_params(cfg, objective)
     return lgb.train(
         params, lgb.Dataset(tr[cols], tr[target], categorical_feature=["station"]),
         num_boost_round=2000, valid_sets=[lgb.Dataset(va[cols], va[target])],
@@ -37,7 +76,7 @@ def refit_lightgbm(data, cols, target, cfg, num_boost_round, objective="l2"):
     fit = data[data[target].notna()]
     if fit.empty:
         raise ValueError(f"No training rows with a known {target} target")
-    params = {**cfg["lightgbm"], "objective": objective, "seed": cfg["seed"]}
+    params = _lightgbm_params(cfg, objective)
     return lgb.train(
         params, lgb.Dataset(fit[cols], fit[target], categorical_feature=["station"]),
         num_boost_round=num_boost_round,
