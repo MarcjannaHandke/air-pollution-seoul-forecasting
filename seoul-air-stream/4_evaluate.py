@@ -1,10 +1,7 @@
-"""Step 4: compare the model forecasts and alert predictions.
-Each forecast is matched with the reading at its target time, then accuracy
-and alert metrics are calculated for the test period. Here we write the CSV
-tables and summary report in the active run's results folder.
-"""
+"""Score the test forecasts and alerts, then write the run summary."""
 
 import sqlite3
+from contextlib import closing
 
 import numpy as np
 import pandas as pd
@@ -12,103 +9,239 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 
 from seoulair.data import DATA, load_config, load_run_paths
 
-cfg = load_config()
-run_id, _, results_dir = load_run_paths()
-H, BAD = cfg["horizons"], cfg["alert_level"]
-LONG = max(H)  # Use the longest horizon for the daily and district summaries.
-TEST_START = pd.Timestamp(cfg["split"]["test_start"])
-TEST_END = pd.Timestamp(cfg["split"]["test_end"])
-TEST_YEAR = TEST_START.year
-ORDER = ["persistence", "lightgbm"]
-db_path = results_dir / "stream.sqlite"
-con = sqlite3.connect(db_path)
-names = pd.read_parquet(DATA / "stations.parquet").set_index("station")["name"]
-tables = {}
 
-# Match forecasts and alerts with the readings observed at the target time.
-read = pd.read_sql("SELECT time, station, pm25 FROM readings", con, parse_dates=["time"])
-truth = read.rename(columns={"time": "target_time", "pm25": "y"})
-pred = pd.read_sql("SELECT * FROM predictions", con, parse_dates=["time", "target_time"])
-pred = pred.merge(truth, on=["target_time", "station"]).dropna(subset=["y", "yhat"])
-pred["err"] = (pred["yhat"] - pred["y"]).abs()
-pred["model"] = pd.Categorical(pred["model"], ORDER, ordered=True)
-alerts = pd.read_sql("SELECT * FROM alerts", con, parse_dates=["time", "target_time"])
-alerts = alerts.merge(truth, on=["target_time", "station"]).dropna(subset=["y", "prob"])
-alerts["bad"] = alerts["y"] > BAD
+def forecast_scores(data):
+    return pd.Series(
+        {
+            "MAE": data["error"].mean(),
+            "RMSE": np.sqrt((data["error"] ** 2).mean()),
+            "n": len(data),
+        }
+    )
 
 
-def scores(d):
-    return pd.Series({"MAE": d["err"].mean(), "RMSE": np.sqrt((d["err"] ** 2).mean()), "n": len(d)})
+def alert_scores(predicted_alert, actual_bad):
+    true_positives = (predicted_alert & actual_bad).sum()
+    return {
+        "precision": true_positives / max(predicted_alert.sum(), 1),
+        "recall": true_positives / actual_bad.sum(),
+        "F1": 2 * true_positives / (predicted_alert.sum() + actual_bad.sum()),
+    }
 
 
-def alert_scores(flag, bad):
-    tp = (flag & bad).sum()
-    return {"precision": tp / max(flag.sum(), 1), "recall": tp / bad.sum(), "F1": 2 * tp / (flag.sum() + bad.sum())}
+def main():
+    config = load_config()
+    run_id, _, results_dir = load_run_paths()
+    horizons = config["horizons"]
+    alert_level = config["alert_level"]
+    longest_horizon = max(horizons)
+    test_start = pd.Timestamp(config["split"]["test_start"])
+    test_end = pd.Timestamp(config["split"]["test_end"])
+    test_year = test_start.year
+    model_order = ["persistence", "lightgbm"]
+    database_path = results_dir / "stream.sqlite"
+
+    station_names = (
+        pd.read_parquet(DATA / "stations.parquet")
+        .set_index("station")["name"]
+    )
+    with closing(sqlite3.connect(database_path)) as connection:
+        readings = pd.read_sql(
+            "SELECT time, station, pm25 FROM readings",
+            connection,
+            parse_dates=["time"],
+        )
+        predictions = pd.read_sql(
+            "SELECT * FROM predictions",
+            connection,
+            parse_dates=["time", "target_time"],
+        )
+        alerts = pd.read_sql(
+            "SELECT * FROM alerts",
+            connection,
+            parse_dates=["time", "target_time"],
+        )
+
+    observed = readings.rename(columns={"time": "target_time", "pm25": "y"})
+
+    # Match each forecast to the reading at its target time.
+    predictions = predictions.merge(
+        observed, on=["target_time", "station"]
+    ).dropna(subset=["y", "yhat"])
+    predictions["error"] = (predictions["yhat"] - predictions["y"]).abs()
+    predictions["model"] = pd.Categorical(
+        predictions["model"], model_order, ordered=True
+    )
+
+    alerts = alerts.merge(observed, on=["target_time", "station"])
+    alerts = alerts.dropna(subset=["y", "prob"])
+    alerts["bad"] = alerts["y"] > alert_level
+
+    results = {}
+
+    # Forecast accuracy by model and horizon.
+    test_predictions = predictions[
+        predictions["target_time"].between(test_start, test_end)
+    ]
+    forecast_sets = (
+        (f"test_{test_year}", test_predictions),
+        (f"all_{test_year}", predictions),
+    )
+    for label, forecast_data in forecast_sets:
+        scores = (
+            forecast_data.groupby(["horizon", "model"], observed=True)
+            .apply(forecast_scores, include_groups=False)
+            .reset_index()
+        )
+        scores["skill_vs_persistence"] = 1 - scores["MAE"] / scores.groupby(
+            "horizon"
+        )["MAE"].transform("first")
+        results[f"forecast_{label}"] = scores
+
+    # Monthly accuracy highlights seasonal differences.
+    results["mae_by_month"] = (
+        predictions.assign(month=predictions["target_time"].dt.month)
+        .pivot_table(
+            index=["horizon", "model"],
+            columns="month",
+            values="error",
+            observed=True,
+        )
+        .round(2)
+        .reset_index()
+    )
+
+    # Alert performance on the test period.
+    test_alerts = alerts[alerts["target_time"].between(test_start, test_end)]
+    alert_rows = []
+    for horizon in horizons:
+        horizon_predictions = test_predictions[
+            test_predictions["horizon"] == horizon
+        ]
+        for model_name, rule in (
+            ("persistence", "PM2.5 now > 35"),
+            ("lightgbm", "forecast > 35"),
+        ):
+            model_predictions = horizon_predictions[
+                horizon_predictions["model"] == model_name
+            ]
+            alert_rows.append(
+                {
+                    "horizon": horizon,
+                    "method": rule,
+                    **alert_scores(
+                        model_predictions["yhat"] > alert_level,
+                        model_predictions["y"] > alert_level,
+                    ),
+                }
+            )
+
+        horizon_alerts = test_alerts[test_alerts["horizon"] == horizon]
+        alert_rows.append(
+            {
+                "horizon": horizon,
+                "method": "alert model: probability > tuned cut-off",
+                **alert_scores(
+                    horizon_alerts["alert"] == 1,
+                    horizon_alerts["bad"],
+                ),
+                "PR_AUC": average_precision_score(
+                    horizon_alerts["bad"], horizon_alerts["prob"]
+                ),
+                "ROC_AUC": roc_auc_score(
+                    horizon_alerts["bad"], horizon_alerts["prob"]
+                ),
+            }
+        )
+    results[f"alerts_test_{test_year}"] = pd.DataFrame(alert_rows)
+
+    # Check whether predicted alert probabilities match observed rates.
+    probability_bins = np.linspace(0, 1, 11)
+    results["alert_calibration"] = (
+        test_alerts.assign(
+            bin=pd.cut(test_alerts["prob"], probability_bins, include_lowest=True)
+        )
+        .groupby(["horizon", "bin"], observed=True)
+        .agg(
+            mean_probability=("prob", "mean"),
+            observed_share_bad=("bad", "mean"),
+            n=("bad", "size"),
+        )
+        .reset_index()
+        .assign(bin=lambda data: data["bin"].astype(str))
+    )
+
+    # Inspect the ten worst fine-dust days at the longest forecast horizon.
+    city_daily_mean = readings.groupby(readings["time"].dt.floor("D"))["pm25"].mean()
+    worst_days = city_daily_mean.nlargest(10)
+    worst_day_rows = []
+    for day, mean_pm25 in worst_days.items():
+        day_predictions = predictions[
+            (predictions["target_time"].dt.floor("D") == day)
+            & (predictions["horizon"] == longest_horizon)
+        ]
+        day_alerts = alerts[
+            (alerts["target_time"].dt.floor("D") == day)
+            & (alerts["horizon"] == longest_horizon)
+            & alerts["bad"]
+        ]
+        row = {"day": day.date(), "city_mean_pm25": round(mean_pm25, 1)}
+        for model_name in model_order:
+            row[f"MAE_{model_name}"] = round(
+                day_predictions.loc[
+                    day_predictions["model"] == model_name, "error"
+                ].mean(),
+                1,
+            )
+        row[f"bad_hours_warned_{longest_horizon}h_ahead"] = (
+            round(day_alerts["alert"].mean(), 2) if len(day_alerts) else np.nan
+        )
+        worst_day_rows.append(row)
+    results["worst_days"] = pd.DataFrame(worst_day_rows)
+
+    # Compare pollution levels and long-horizon error across districts.
+    district_results = readings.groupby("station").agg(
+        mean_pm25=("pm25", "mean"),
+        hours_bad=("pm25", lambda values: (values > alert_level).sum()),
+    )
+    long_horizon_errors = predictions[
+        (predictions["model"] == "lightgbm")
+        & (predictions["horizon"] == longest_horizon)
+    ].groupby("station")["error"].mean()
+    district_results[f"MAE_lightgbm_h{longest_horizon}"] = long_horizon_errors
+    results["districts"] = (
+        district_results.assign(name=station_names)
+        .sort_values("hours_bad", ascending=False)
+        .reset_index()
+    )
+
+    # Save the tables and a Markdown summary in the active run folder.
+    summary_lines = ["# Results (generated by 4_evaluate.py)\n"]
+    for name, table in results.items():
+        table.to_csv(results_dir / f"{name}.csv", index=False)
+        formatted_table = table.copy()
+        for column in formatted_table.select_dtypes("float").columns:
+            formatted_table[column] = formatted_table[column].map(
+                lambda value: f"{value:.3f}"
+            )
+
+        summary_lines.extend(
+            [
+                f"\n## {name}\n",
+                "| " + " | ".join(map(str, formatted_table.columns)) + " |",
+                "|---" * len(formatted_table.columns) + "|",
+            ]
+        )
+        summary_lines.extend(
+            "| " + " | ".join(map(str, row)) + " |"
+            for row in formatted_table.itertuples(index=False)
+        )
+
+    summary_path = results_dir / "summary.md"
+    summary_path.write_text("\n".join(summary_lines), encoding="utf-8")
+    print(f"Run ID: {run_id}")
+    print(summary_path.read_text(encoding="utf-8"))
 
 
-# 1. Forecast accuracy by model and horizon.
-test_pred = pred[pred["target_time"].between(TEST_START, TEST_END)]
-for label, d in ((f"test_{TEST_YEAR}", test_pred), (f"all_{TEST_YEAR}", pred)):
-    t = d.groupby(["horizon", "model"], observed=True).apply(scores, include_groups=False).reset_index()
-    t["skill_vs_persistence"] = 1 - t["MAE"] / t.groupby("horizon")["MAE"].transform("first")
-    tables[f"forecast_{label}"] = t
-
-# 2. Monthly accuracy to see whether certain seasons are harder to forecast.
-tables["mae_by_month"] = (pred.assign(month=pred["target_time"].dt.month)
-                          .pivot_table(index=["horizon", "model"], columns="month", values="err", observed=True)
-                          .round(2).reset_index())
-
-# 3. Alert performance on the test period.
-test_p = test_pred
-test_a = alerts[alerts["target_time"].between(TEST_START, TEST_END)]
-rows = []
-for h in H:
-    p = test_p[test_p["horizon"] == h]
-    for m, rule in (("persistence", "PM2.5 now > 35"), ("lightgbm", "forecast > 35")):
-        d = p[p["model"] == m]
-        rows.append({"horizon": h, "method": rule, **alert_scores(d["yhat"] > BAD, d["y"] > BAD)})
-    a = test_a[test_a["horizon"] == h]
-    rows.append({"horizon": h, "method": "alert model: probability > tuned cut-off",
-                 **alert_scores(a["alert"] == 1, a["bad"]),
-                 "PR_AUC": average_precision_score(a["bad"], a["prob"]), "ROC_AUC": roc_auc_score(a["bad"], a["prob"])})
-tables[f"alerts_test_{TEST_YEAR}"] = pd.DataFrame(rows)
-
-# 4. Check calibration: does a 30% alert probability mean Bad air about 30% of the time?
-bins = np.linspace(0, 1, 11)
-tables["alert_calibration"] = (
-    test_a.assign(bin=pd.cut(test_a["prob"], bins, include_lowest=True))
-    .groupby(["horizon", "bin"], observed=True)
-    .agg(mean_probability=("prob", "mean"), observed_share_bad=("bad", "mean"), n=("bad", "size"))
-    .reset_index().assign(bin=lambda d: d["bin"].astype(str))
-)
-
-# 5. Examine the worst fine-dust days and the longest-horizon alert performance.
-city_daily = read.groupby(read["time"].dt.floor("D"))["pm25"].mean().nlargest(10)
-rows = []
-for day, level in city_daily.items():
-    d = pred[(pred["target_time"].dt.floor("D") == day) & (pred["horizon"] == LONG)]
-    a = alerts[(alerts["target_time"].dt.floor("D") == day) & (alerts["horizon"] == LONG) & alerts["bad"]]
-    r = {"day": day.date(), "city_mean_pm25": round(level, 1)}
-    for m in ORDER:
-        r[f"MAE_{m}"] = round(d.loc[d["model"] == m, "err"].mean(), 1)
-    r[f"bad_hours_warned_{LONG}h_ahead"] = round(a["alert"].mean(), 2) if len(a) else np.nan
-    rows.append(r)
-tables["worst_days"] = pd.DataFrame(rows)
-
-# 6. Compare air quality and forecast error across districts.
-rs = read.groupby("station").agg(mean_pm25=("pm25", "mean"), hours_bad=("pm25", lambda s: (s > BAD).sum()))
-rs[f"MAE_lightgbm_h{LONG}"] = pred[(pred["model"] == "lightgbm") & (pred["horizon"] == LONG)].groupby("station")["err"].mean()
-tables["districts"] = rs.assign(name=names).sort_values("hours_bad", ascending=False).reset_index()
-
-# Save all tables and create the text summary.
-md = ["# Results (generated by 4_evaluate.py)\n"]
-for name, t in tables.items():
-    t.to_csv(results_dir / f"{name}.csv", index=False)
-    t = t.copy()
-    for c in t.select_dtypes("float").columns:
-        t[c] = t[c].map(lambda v: f"{v:.3f}")
-    md += [f"\n## {name}\n", "| " + " | ".join(map(str, t.columns)) + " |", "|---" * len(t.columns) + "|"]
-    md += ["| " + " | ".join(map(str, r)) + " |" for r in t.itertuples(index=False)]
-(results_dir / "summary.md").write_text("\n".join(md), encoding="utf-8")
-print(f"Run ID: {run_id}")
-print((results_dir / "summary.md").read_text(encoding="utf-8"))
+if __name__ == "__main__":
+    main()

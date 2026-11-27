@@ -25,8 +25,12 @@ ITEM_CODES = {1: "SO2", 3: "NO2", 5: "CO", 6: "O3", 8: "PM10", 9: "PM25"}
 KAGGLE_URL = "https://www.kaggle.com/api/v1/datasets/download/bappekim/air-pollution-in-seoul"
 WEATHER_URL = "https://archive-api.open-meteo.com/v1/archive"
 WEATHER_VARS = {  # Open-Meteo name -> our name
-    "temperature_2m": "temperature", "relative_humidity_2m": "humidity", "precipitation": "rain",
-    "surface_pressure": "pressure", "wind_speed_10m": "wind_speed", "wind_direction_10m": "wind_dir",
+    "temperature_2m": "temperature",
+    "relative_humidity_2m": "humidity",
+    "precipitation": "rain",
+    "surface_pressure": "pressure",
+    "wind_speed_10m": "wind_speed",
+    "wind_direction_10m": "wind_dir",
     "boundary_layer_height": "mixing_height",
 }
 
@@ -146,8 +150,11 @@ def download_weather(start, end):
 
     RAW.mkdir(parents=True, exist_ok=True)
     query = urllib.parse.urlencode({
-        "latitude": 37.5665, "longitude": 126.978, "timezone": "Asia/Seoul",
-        "start_date": start.strftime("%Y-%m-%d"), "end_date": end.strftime("%Y-%m-%d"),
+        "latitude": 37.5665,
+        "longitude": 126.978,
+        "timezone": "Asia/Seoul",
+        "start_date": start.strftime("%Y-%m-%d"),
+        "end_date": end.strftime("%Y-%m-%d"),
         "hourly": ",".join(WEATHER_VARS),
     })
     with urllib.request.urlopen(f"{WEATHER_URL}?{query}", timeout=120) as response:
@@ -160,25 +167,44 @@ def download_weather(start, end):
 
 def load_raw():
     """Load hourly readings, preferring annual-format files for any year they cover."""
-    df = pd.read_csv(RAW / "Measurement_summary.csv")
-    df = df.rename(columns={"Measurement date": "time", "Station code": "station", "PM2.5": "PM25"})
-    df["time"] = pd.to_datetime(df["time"])
-    df = df[["time", "station", *POLLUTANTS]]
+    air_quality = pd.read_csv(RAW / "Measurement_summary.csv")
+    air_quality = air_quality.rename(
+        columns={
+            "Measurement date": "time",
+            "Station code": "station",
+            "PM2.5": "PM25",
+        }
+    )
+    air_quality["time"] = pd.to_datetime(air_quality["time"])
+    air_quality = air_quality[["time", "station", *POLLUTANTS]]
 
-    info = pd.read_csv(RAW / "Measurement_info.csv", usecols=[0, 1, 2, 4])
-    info.columns = ["time", "station", "item", "status"]
-    info["time"] = pd.to_datetime(info["time"])
-    info["item"] = "status_" + info["item"].map(ITEM_CODES)
-    status = info.pivot_table(index=["time", "station"], columns="item", values="status", aggfunc="max")
+    measurement_info = pd.read_csv(
+        RAW / "Measurement_info.csv", usecols=[0, 1, 2, 4]
+    )
+    measurement_info.columns = ["time", "station", "item", "status"]
+    measurement_info["time"] = pd.to_datetime(measurement_info["time"])
+    measurement_info["item"] = (
+        "status_" + measurement_info["item"].map(ITEM_CODES)
+    )
+    status_by_item = measurement_info.pivot_table(
+        index=["time", "station"],
+        columns="item",
+        values="status",
+        aggfunc="max",
+    )
 
     stations = pd.read_csv(RAW / "Measurement_station_info.csv")
     stations.columns = ["station", "name", "address", "lat", "lon"]
     items = pd.read_csv(RAW / "Measurement_item_info.csv")
     items.columns = ["code", "item", "unit", "good", "normal", "bad", "very_bad"]
     items["item"] = items["item"].replace({"PM2.5": "PM25"})
-    df = df.merge(status.reset_index(), on=["time", "station"], how="left")
+    air_quality = air_quality.merge(
+        status_by_item.reset_index(),
+        on=["time", "station"],
+        how="left",
+    )
 
-    annual_frames = []
+    annual_measurements = []
     annual_years = set()
     for air_hour_file in sorted(RAW.glob("AIR_HOUR_*.csv")):
         year_text = air_hour_file.stem.rsplit("_", 1)[-1]
@@ -187,20 +213,26 @@ def load_raw():
         file_year = int(year_text)
         if file_year in annual_years:
             raise ValueError(f"Multiple AIR_HOUR files found for {file_year}")
-        newer = load_air_hour(air_hour_file)
-        data_years = set(newer["time"].dt.year.unique())
+        annual_data = load_air_hour(air_hour_file)
+        data_years = set(annual_data["time"].dt.year.unique())
         if data_years != {file_year}:
             raise ValueError(f"{air_hour_file} contains years {sorted(data_years)}, expected only {file_year}")
-        unknown_stations = set(newer["station"]) - set(stations["station"])
+        unknown_stations = set(annual_data["station"]) - set(stations["station"])
         if unknown_stations:
             raise ValueError(f"{air_hour_file} contains stations without metadata: {sorted(unknown_stations)}")
         annual_years.add(file_year)
-        annual_frames.append(newer)
-    if annual_frames:
+        annual_measurements.append(annual_data)
+    if annual_measurements:
         # Annual-format files are the authoritative source for their years.
-        df = df.loc[~df["time"].dt.year.isin(annual_years)]
-        df = pd.concat([df, *annual_frames], ignore_index=True, sort=False)
-    return df, stations, items
+        air_quality = air_quality.loc[
+            ~air_quality["time"].dt.year.isin(annual_years)
+        ]
+        air_quality = pd.concat(
+            [air_quality, *annual_measurements],
+            ignore_index=True,
+            sort=False,
+        )
+    return air_quality, stations, items
 
 
 def clean(df):
@@ -211,13 +243,26 @@ def clean(df):
     fault_code is the highest status code reported during the hour.
     """
     hours = pd.date_range(df["time"].min(), df["time"].max(), freq="h")
-    grid = pd.MultiIndex.from_product([hours, sorted(df["station"].unique())], names=["time", "station"])
-    df = df.drop_duplicates(["time", "station"]).set_index(["time", "station"]).reindex(grid).reset_index()
+    grid = pd.MultiIndex.from_product(
+        [hours, sorted(df["station"].unique())],
+        names=["time", "station"],
+    )
+    hourly = (
+        df.drop_duplicates(["time", "station"])
+        .set_index(["time", "station"])
+        .reindex(grid)
+        .reset_index()
+    )
 
-    status = df[[f"status_{p}" for p in POLLUTANTS]].fillna(0)
-    for p in POLLUTANTS:
-        df[f"raw_{p}"] = df[p]
-        df[p] = df[p].where((df[p] >= 0) & (status[f"status_{p}"] == 0))
-    df["fault_code"] = status.max(axis=1).astype(int)
-    df["fault"] = df["fault_code"] > 0
-    return df.drop(columns=status.columns)
+    status_values = hourly[
+        [f"status_{pollutant}" for pollutant in POLLUTANTS]
+    ].fillna(0)
+    for pollutant in POLLUTANTS:
+        hourly[f"raw_{pollutant}"] = hourly[pollutant]
+        hourly[pollutant] = hourly[pollutant].where(
+            (hourly[pollutant] >= 0)
+            & (status_values[f"status_{pollutant}"] == 0)
+        )
+    hourly["fault_code"] = status_values.max(axis=1).astype(int)
+    hourly["fault"] = hourly["fault_code"] > 0
+    return hourly.drop(columns=status_values.columns)
