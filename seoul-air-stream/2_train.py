@@ -1,8 +1,7 @@
-"""Tune and refit the forecast and alert models for each horizon.
+"""Step 2: train the forecast and alert models for every horizon.
 
-The configured validation period selects the iteration counts and alert
-thresholds. Final models are refit on configured historical data through the
-validation end; the test period is held out for evaluation.
+Validation data picks the number of trees and the alert cut-off. Then each model is trained
+again on train + validation. The test year is never touched here.
 """
 
 import json
@@ -19,6 +18,7 @@ def main():
     features = add_alert_targets(pd.read_parquet(DATA / "features.parquet"), config)
     training_data, validation_data, _ = split(features, config)
 
+    # Refit data: from train_start to the end of validation, minus the longest horizon
     refit_end = pd.Timestamp(config["split"]["val_end"]) - pd.Timedelta(
         hours=max(config["horizons"])
     )
@@ -33,7 +33,7 @@ def main():
     for horizon in config["horizons"]:
         columns = ["station", *feature_columns(features, horizon)]
 
-        # Tune the forecast model, then refit it through the validation period.
+        # Forecast model: tune on validation, then refit
         tuned_forecast = train_lightgbm(
             training_data, validation_data, columns, f"y_h{horizon}", config
         )
@@ -45,7 +45,7 @@ def main():
             forecast_model.feature_importance("gain"), index=columns
         )
 
-        # Tune the alert model and its threshold, then refit the classifier.
+        # Alert model: same idea
         tuned_alert = train_lightgbm(
             training_data, validation_data, columns, f"bad_h{horizon}", config,
             objective="binary",
@@ -63,7 +63,7 @@ def main():
             alert_model.feature_importance("gain"), index=columns
         )
 
-        # Select the probability cutoff with the highest validation F1 score.
+        # Pick the probability cut-off with the best F1 on validation
         validation_rows = validation_data[validation_data[f"bad_h{horizon}"].notna()]
         probabilities = tuned_alert.predict(
             validation_rows[columns], num_iteration=tuned_alert.best_iteration

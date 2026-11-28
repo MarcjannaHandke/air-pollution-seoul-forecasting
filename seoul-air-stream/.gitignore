@@ -4,4 +4,3 @@ tests/
 runs/*/results/stream.sqlite
 __pycache__/
 .pytest_cache/
-*.md

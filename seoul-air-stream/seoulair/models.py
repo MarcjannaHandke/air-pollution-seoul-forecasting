@@ -1,10 +1,7 @@
-"""LightGBM models and shared training helpers.
+"""The models: persistence as baseline, and LightGBM for the forecast and the alert.
 
-Forecasts are trained in log(1 + PM2.5) space to reduce the effect of extreme
-readings, then converted back to µg/m³ with np.expm1.
-
-Persistence is the baseline. LightGBM predicts PM2.5 values and classifies
-whether air quality will be "Bad" or worse.
+Forecasts are made for log(1 + PM2.5), so rare extreme values do not dominate training.
+np.expm1 turns them back into µg/m³.
 """
 
 from functools import lru_cache
@@ -15,7 +12,7 @@ import numpy as np
 
 @lru_cache(maxsize=1)
 def _gpu_available():
-    """Check once whether this LightGBM build can train on an OpenCL GPU."""
+    """Try a tiny training run on the GPU once. Fall back to CPU if it fails."""
     sample_features = np.arange(32, dtype=np.float32).reshape(-1, 1)
     sample_targets = np.arange(32, dtype=np.float32)
     try:
@@ -38,7 +35,7 @@ def _gpu_available():
 
 
 def _lightgbm_params(cfg, objective):
-    """Resolve the configured device and return parameters for one LightGBM model."""
+    """LightGBM settings from config.yaml, with the device resolved (auto picks GPU if possible)."""
     configured_device = cfg["lightgbm"].get("device_type", "auto")
     if configured_device not in {"auto", "cpu", "gpu"}:
         raise ValueError("lightgbm.device_type must be 'auto', 'cpu', or 'gpu'")
@@ -49,17 +46,17 @@ def _lightgbm_params(cfg, objective):
     return {**params, "objective": objective, "seed": cfg["seed"], "device_type": device}
 
 
-# Baseline model
+# Baseline
 def persistence(feats):
-    """Use the current PM2.5 reading as the forecast for each horizon."""
+    """Forecast "no change": PM2.5 later = PM2.5 now."""
     return np.log1p(feats["pm_lag_0"].to_numpy())
 
 
 # LightGBM models
 def train_lightgbm(train, val, cols, target, cfg, objective="l2"):
-    """Train one booster on a target column and stop early using validation data.
+    """Train one model and stop when the validation score stops improving.
 
-    Use objective="l2" for PM2.5 values and "binary" for Bad-air probability.
+    objective="l2" for the PM2.5 forecast, "binary" for the chance of Bad air.
     """
     training_rows = train[train[target].notna()]
     validation_rows = val[val[target].notna()]
@@ -78,7 +75,7 @@ def train_lightgbm(train, val, cols, target, cfg, objective="l2"):
 
 
 def refit_lightgbm(data, cols, target, cfg, num_boost_round, objective="l2"):
-    """Refit on all available historical rows using the iteration count selected on validation."""
+    """Train again on train + validation, with the number of trees found by train_lightgbm."""
     fit = data[data[target].notna()]
     if fit.empty:
         raise ValueError(f"No training rows with a known {target} target")
@@ -91,7 +88,7 @@ def refit_lightgbm(data, cols, target, cfg, num_boost_round, objective="l2"):
 
 
 def add_alert_targets(feats, cfg):
-    """Add bad_h{h}: 1 for an above-threshold reading, 0 otherwise, or NaN if unknown."""
+    """Add bad_h{h}: 1 if PM2.5 h hours later is above the alert level, 0 if not, empty if unknown."""
     for horizon in cfg["horizons"]:
         target = feats[f"y_h{horizon}"]
         feats[f"bad_h{horizon}"] = (

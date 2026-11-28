@@ -1,4 +1,4 @@
-"""Download, clean, and prepare the air-quality and weather data."""
+"""Step 1: load and clean the pollution data, get the weather and build the feature table."""
 
 from seoulair.data import DATA, POLLUTANTS, clean, download, download_weather, load_config, load_raw
 from seoulair.features import build_features
@@ -7,7 +7,7 @@ from seoulair.features import build_features
 def main():
     config = load_config()
     download()
-    raw_measurements, stations, items = load_raw()
+    raw_measurements, stations = load_raw()
     hourly = clean(raw_measurements)
 
     print(f"{len(raw_measurements):,} rows in the CSV -> {len(hourly):,} station-hours on the full grid")
@@ -17,7 +17,6 @@ def main():
 
     hourly.to_parquet(DATA / "hourly.parquet", index=False)
     stations.to_parquet(DATA / "stations.parquet", index=False)
-    items.to_parquet(DATA / "items.parquet", index=False)
 
     weather = download_weather(hourly["time"].min(), hourly["time"].max())
     missing_weather = int(weather.isna().sum().sum())

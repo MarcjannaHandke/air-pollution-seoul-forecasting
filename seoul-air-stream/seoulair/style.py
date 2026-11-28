@@ -1,4 +1,4 @@
-"""Shared chart colours so every model uses the same style in every chart."""
+"""Colours and chart style, so every figure looks the same."""
 
 MODEL_COLORS = {
     "measured": "#0b0b0b",
@@ -9,7 +9,7 @@ MODEL_NAMES = {
     "measured": "Measured", "lightgbm": "LightGBM",
     "persistence": "Persistence",
 }
-BAND_COLORS = {"Good": "#86b6ef", "Normal": "#3987e5", "Bad": "#1c5cab", "Very bad": "#0d366b"}  # one blue ramp
+BAND_COLORS = {"Good": "#86b6ef", "Normal": "#3987e5", "Bad": "#1c5cab", "Very bad": "#0d366b"}  # light to dark blue
 ALERT = "#ec835a"
 MUTED = "#898781"
 GRID = "#e1e0d9"
@@ -17,6 +17,7 @@ SURFACE = "#fcfcfb"
 
 
 def matplotlib_style():
+    """Apply our colours and a clean look to all matplotlib figures."""
     import matplotlib as mpl
 
     mpl.rcParams.update({

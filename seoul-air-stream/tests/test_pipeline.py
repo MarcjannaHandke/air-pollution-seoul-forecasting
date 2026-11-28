@@ -1,9 +1,7 @@
-"""Small, offline tests for the data and feature pipeline.
+"""Quick tests on small made-up data. Run them with: python -m pytest
 
-Run with: python -m pytest
-
-The future-leakage test is especially important because it verifies that
-3_stream.py can safely precompute features once for the whole year.
+The most important one is the leakage test. It proves that no feature uses the future,
+which is why 3_stream.py can compute all forecasts up front.
 """
 
 import io
@@ -55,7 +53,8 @@ def test_cleaning(data):
     hourly, _ = data
     assert len(hourly) == 5 * 24 * 20                        # missing hour restored on the grid
     assert hourly.loc[50, "PM25"] != hourly.loc[50, "PM25"]  # negative -> NaN
-    assert hourly["fault"].sum() == 1 and np.isnan(hourly.loc[hourly["fault"], "PM25"]).all()
+    faulty = hourly["fault_code"] > 0
+    assert faulty.sum() == 1 and np.isnan(hourly.loc[faulty, "PM25"]).all()
 
 
 def test_load_air_hour_normalizes_to_station_hour_rows(tmp_path):
@@ -98,42 +97,24 @@ def test_load_air_hour_rejects_duplicate_measurements(tmp_path):
         load_air_hour(path)
 
 
-def test_load_raw_prefers_annual_files_for_years_they_cover(tmp_path, monkeypatch):
+def test_load_raw_reads_every_annual_file(tmp_path, monkeypatch):
     monkeypatch.setattr(data_module, "RAW", tmp_path)
-    codes = (1, 3, 5, 6, 8, 9)
-
-    pd.DataFrame(
-        [["2019-12-31 23:00:00", 101, 0.01, 0.02, 0.03, 0.4, 10, 8]],
-        columns=["Measurement date", "Station code", "SO2", "NO2", "O3", "CO", "PM10", "PM2.5"],
-    ).to_csv(tmp_path / "Measurement_summary.csv", index=False)
-    pd.DataFrame(
-        [("2019-12-31 23:00:00", 101, code, "", 0) for code in codes],
-        columns=["Measurement date", "Station code", "Item code", "Unused", "Status"],
-    ).to_csv(tmp_path / "Measurement_info.csv", index=False)
     pd.DataFrame([[101, "Station 101", "address", 37.5, 127.0]]).to_csv(
         tmp_path / "Measurement_station_info.csv", index=False
     )
-    pd.DataFrame(
-        [[code, f"item_{code}", "unit", 1, 2, 3, 4] for code in codes],
-        columns=["code", "item", "unit", "good", "normal", "bad", "very_bad"],
-    ).to_csv(tmp_path / "Measurement_item_info.csv", index=False)
-    for year in (2019, 2020, 2021, 2022):
-        time = "2019123123" if year == 2019 else f"{year}010100"
+    for year in (2020, 2021):
         pd.DataFrame(
-            [(time, 101, code, 20, 0, 0, 0) for code in codes],
+            [(f"{year}010100", 101, code, 20, 0, 0, 0) for code in (1, 3, 5, 6, 8, 9)],
             columns=[
                 "측정일시", "측정소 코드", "측정항목", "평균값", "측정기 상태",
                 "국가 기준초과 구분", "지자체 기준초과 구분",
             ],
         ).to_csv(tmp_path / f"AIR_HOUR_{year}.csv", index=False, encoding="utf-8-sig")
 
-    hourly, stations, _ = data_module.load_raw()
-    assert set(hourly["time"].dt.year) == {2019, 2020, 2021, 2022}
-    assert set(hourly["station"]) == {101}
+    hourly, stations = data_module.load_raw()
+    assert set(hourly["time"].dt.year) == {2020, 2021}
+    assert set(hourly["station"]) == {101} and set(stations["station"]) == {101}
     assert {"PM25", "status_PM25"}.issubset(hourly.columns)
-    assert set(stations["station"]) == {101}
-    replaced = hourly.loc[hourly["time"] == pd.Timestamp("2019-12-31 23:00"), "PM25"]
-    assert replaced.tolist() == [20]
 
 
 def test_each_training_run_gets_separate_artifact_directories(tmp_path, monkeypatch):
@@ -252,7 +233,7 @@ def test_lightgbm_auto_device_falls_back_to_cpu(monkeypatch):
 
 
 def test_features_never_use_the_future(data, weather):
-    """Overwrite all pollution AND weather after the cut-off with 999: no feature up to the cut-off may change."""
+    """Change all pollution and weather after the cut-off. No feature before the cut-off may change."""
     hourly, stations = data
     cut = pd.Timestamp("2019-01-10 12:00")
     future_changed, weather_changed = hourly.copy(), weather.copy()
@@ -329,7 +310,7 @@ def test_alert_target_matches_threshold(data):
 
 
 def test_wind_components_point_the_right_way():
-    """wind_dir is where the wind comes FROM: 270 = from the west, 180 = from the south."""
+    """wind_dir is where the wind comes from: 270 = west, 180 = south."""
     hours = pd.date_range("2019-01-01", periods=2, freq="h")
     w = pd.DataFrame({"time": hours, "wind_dir": [270.0, 180.0], "wind_speed": [10.0, 10.0], "rain": 0.0,
                       "humidity": 50.0, "temperature": 0.0, "pressure": 1000.0, "mixing_height": 500.0})

@@ -1,0 +1,2 @@
+# LightGBM model files must keep their LF line endings: with Windows CRLF line endings they no longer load.
+runs/*/models/*.txt -text

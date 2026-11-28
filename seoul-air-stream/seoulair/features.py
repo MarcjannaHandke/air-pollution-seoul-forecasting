@@ -1,4 +1,7 @@
-"""Build historical, spatial, weather, and target features for forecasting."""
+"""Build the feature table: past pollution, nearby districts, weather and the forecast targets.
+
+Every feature at hour t only uses data up to t. Only the y_h* targets look ahead.
+"""
 
 import numpy as np
 import pandas as pd
@@ -7,8 +10,8 @@ from seoulair.data import POLLUTANTS
 
 
 def _station_distances(stations):
-    """Return station codes and pairwise approximate distances in kilometres."""
-    coordinates = stations[["lat", "lon"]].to_numpy() * [111.0, 88.0]
+    """Station codes and the distance between every pair of stations in km."""
+    coordinates = stations[["lat", "lon"]].to_numpy() * [111.0, 88.0]  # degrees to km in Seoul
     distances = np.linalg.norm(coordinates[:, None] - coordinates[None, :], axis=-1)
     np.fill_diagonal(distances, np.inf)
     return stations["station"].to_numpy(), distances
@@ -39,7 +42,7 @@ def side_neighbours(stations, k, side):
 
 
 def to_long(frames, times, codes):
-    """Convert time-by-station feature frames into a time-and-station table."""
+    """Turn hour x station tables into one long table with a row per station and hour."""
     columns = {
         "time": np.repeat(times, len(codes)),
         "station": np.tile(codes, len(times)),
@@ -50,13 +53,14 @@ def to_long(frames, times, codes):
 
 
 def weather_features(weather, times):
-    """Create city-wide weather features using observations up to each hour."""
+    """City-wide weather features, using only weather up to each hour."""
     weather_by_time = weather.set_index("time").reindex(times)
     wind_direction = np.deg2rad(weather_by_time["wind_dir"])
     wind_speed = weather_by_time["wind_speed"]
     mixing_height = weather_by_time["mixing_height"]
     rain = weather_by_time["rain"]
 
+    # Wind as west and south parts, because 359° and 1° are almost the same direction
     return {
         "wx_wind_from_west": -wind_speed * np.sin(wind_direction),
         "wx_wind_from_south": -wind_speed * np.cos(wind_direction),
@@ -73,11 +77,12 @@ def weather_features(weather, times):
 
 
 def _pollution_features(df, codes, feature_config):
-    """Build pollutant history features and return raw and filled PM2.5."""
+    """Past PM2.5 and other pollutants. Also returns raw and gap-filled PM2.5."""
     readings = {
         pollutant: df.pivot(index="time", columns="station", values=pollutant)[codes]
         for pollutant in POLLUTANTS
     }
+    # Fill short gaps with the last reading. Interpolation would use the future.
     pm25 = readings["PM25"].ffill(limit=feature_config["ffill_limit"])
     frames = {
         f"pm_lag_{lag}": pm25.shift(lag)
@@ -102,7 +107,7 @@ def _pollution_features(df, codes, feature_config):
 
 
 def _spatial_features(pm25, stations, codes, neighbour_count):
-    """Build nearby-station, city-wide, and directional pollution features."""
+    """PM2.5 of the nearest districts, the whole city, and the districts to the west and east."""
     nearby = neighbours(stations, neighbour_count)
     nearby_mean = pd.DataFrame({
         code: pm25[nearby[code]].mean(axis=1)
@@ -137,7 +142,10 @@ def _spatial_features(pm25, stations, codes, neighbour_count):
 
 
 def _station_weather_features(weather, times, codes, horizons, include_future):
-    """Repeat city-wide weather features for each station and add oracle values if asked."""
+    """Copy the city weather to every station.
+
+    With future_weather we also add the real weather at the target hour. That is an oracle test only.
+    """
     city_features = weather_features(weather, times)
     frames = {
         name: pd.DataFrame({code: values for code in codes}, index=times)
@@ -158,7 +166,7 @@ def _station_weather_features(weather, times, codes, horizons, include_future):
 
 
 def _target_features(pm25, horizons):
-    """Create future log-PM2.5 targets from the original, unfilled readings."""
+    """Targets: log PM2.5 h hours later, from the real readings, not the gap-filled ones."""
     log_pm25 = np.log1p(pm25)
     return {
         f"y_h{horizon}": log_pm25.shift(-horizon)
@@ -167,7 +175,7 @@ def _target_features(pm25, horizons):
 
 
 def build_features(df, stations, cfg, weather=None):
-    """Build one row per station-hour, in the order features are needed."""
+    """Build the full feature table with one row per station and hour."""
     feature_config = cfg["features"]
     use_weather = feature_config.get("weather", True)
     use_future_weather = feature_config.get("future_weather", False)
@@ -203,7 +211,7 @@ def build_features(df, stations, cfg, weather=None):
 
 
 def feature_columns(feats, horizon=None):
-    """Return shared inputs and, optionally, one horizon's oracle weather."""
+    """Model inputs: every column except ids and targets. Oracle weather only for the given horizon."""
     columns = [
         column
         for column in feats.columns
@@ -224,7 +232,10 @@ def feature_columns(feats, horizon=None):
 
 
 def split(df, cfg):
-    """Split chronologically and leave enough room for each target horizon."""
+    """Split by time into train, validation and test.
+
+    The last hours of train and validation are dropped, so no target reaches into the next period.
+    """
     train_start = pd.Timestamp(cfg["split"]["train_start"])
     train_end = pd.Timestamp(cfg["split"]["train_end"])
     validation_end = pd.Timestamp(cfg["split"]["val_end"])

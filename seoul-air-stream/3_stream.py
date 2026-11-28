@@ -1,4 +1,4 @@
-"""Replay the test period as an hourly stream and save forecasts to SQLite."""
+"""Step 3: replay the test year hour by hour, like a live feed, and save it to SQLite."""
 
 import argparse
 import json
@@ -36,7 +36,7 @@ def main():
     if end < start:
         raise ValueError("stream end must be on or after stream start")
 
-    # Calculate forecasts from the fixed batch models before replaying the data.
+    # The models do not change during the replay, so we compute all forecasts up front
     features = pd.read_parquet(DATA / "features.parquet")
     period = features[(features["time"] >= start) & (features["time"] <= end)]
     if period.empty:
@@ -65,7 +65,7 @@ def main():
         )
 
     with closing(sqlite3.connect(database_path)) as connection:
-        for table_name in ("readings", "predictions", "alerts", "drift", "meta"):
+        for table_name in ("readings", "predictions", "alerts", "meta"):
             connection.execute(f"DROP TABLE IF EXISTS {table_name}")
 
         connection.executescript(
@@ -81,6 +81,7 @@ def main():
             """
         )
 
+        # Write the data hour by hour, as if it was arriving live
         print(f"Streaming {stream_data['time'].nunique()} hours...")
         started_at = time.time()
         for index, (timestamp, hour_data) in enumerate(stream_data.groupby("time")):
@@ -134,7 +135,7 @@ def main():
             if index % 720 == 0:
                 elapsed = time.time() - started_at
                 print(f"  {current_time} ({elapsed:.0f} s)")
-            if args.speed:
+            if args.speed:  # slow down to the requested number of hours per second
                 elapsed = time.time() - tick_started_at
                 time.sleep(max(0, 1 / args.speed - elapsed))
 

@@ -1,4 +1,4 @@
-"""Shared paths, configuration, download, and data-cleaning helpers."""
+"""Paths, settings, run folders, and loading and cleaning the raw data."""
 
 import json
 import re
@@ -11,15 +11,14 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
+# Project folders
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data" / "raw"
 DATA = ROOT / "data"
-MODELS = ROOT / "models"
-RESULTS = ROOT / "results"
-DB = DATA / "stream.sqlite"
 RUNS = ROOT / "runs"
 ACTIVE_RUN_FILE = RUNS / "active_run.txt"
 
+# Pollutants and the item codes used in the annual Seoul files
 POLLUTANTS = ["SO2", "NO2", "O3", "CO", "PM10", "PM25"]
 ITEM_CODES = {1: "SO2", 3: "NO2", 5: "CO", 6: "O3", 8: "PM10", 9: "PM25"}
 KAGGLE_URL = "https://www.kaggle.com/api/v1/datasets/download/bappekim/air-pollution-in-seoul"
@@ -36,13 +35,14 @@ WEATHER_VARS = {  # Open-Meteo name -> our name
 
 
 def load_config():
+    """Read config.yaml."""
     return yaml.safe_load((ROOT / "config.yaml").read_text())
 
 
 def create_run():
-    """Create unique artifact directories and mark the run used by later pipeline steps."""
+    """Create a new run folder with models/ and results/ and make it the active run."""
     RUNS.mkdir(exist_ok=True)
-    while True:
+    while True:  # retry in the rare case that the timestamp already exists
         run_id = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         run_dir = RUNS / run_id
         try:
@@ -60,7 +60,7 @@ def create_run():
 
 
 def load_run_paths():
-    """Return the artifact paths for the most recently trained run."""
+    """Return the folders of the active run (the last one created by 2_train.py)."""
     if not ACTIVE_RUN_FILE.is_file():
         raise FileNotFoundError("No trained run found; run 2_train.py first.")
     run_id = ACTIVE_RUN_FILE.read_text(encoding="utf-8").strip()
@@ -71,7 +71,7 @@ def load_run_paths():
 
 
 def download():
-    """Download the public Kaggle archive if the raw CSV files are missing."""
+    """Download the Kaggle Seoul dataset. We only use its station list."""
     if (RAW / "Measurement_summary.csv").exists():
         return
     RAW.mkdir(parents=True, exist_ok=True)
@@ -85,7 +85,7 @@ def download():
 
 
 def load_air_hour(path):
-    """Normalize a long-format annual air-quality file to station-hour rows."""
+    """Read one AIR_HOUR_YYYY.csv file and turn it into one row per station and hour."""
     path = Path(path)
     raw = pd.read_csv(path, encoding="utf-8-sig")
     raw = raw.rename(columns={
@@ -100,6 +100,7 @@ def load_air_hour(path):
     if missing:
         raise ValueError(f"{path} is missing required columns: {sorted(missing)}")
 
+    # Times look like YYYYMMDDHH and pollutants are item codes
     raw["time"] = pd.to_datetime(raw["time"].astype(str), format="%Y%m%d%H", errors="raise")
     raw["station"] = pd.to_numeric(raw["station"], errors="raise").astype(int)
     item_codes = pd.to_numeric(raw["item"], errors="raise").astype(int)
@@ -116,6 +117,7 @@ def load_air_hour(path):
     if raw.duplicated(key).any():
         raise ValueError(f"{path} contains duplicate time/station/item rows")
 
+    # One column per pollutant, plus a status column for each
     values = raw.pivot(index=["time", "station"], columns="item", values="value")
     statuses = raw.pivot(index=["time", "station"], columns="item", values="status").add_prefix("status_")
     missing_pollutants = set(POLLUTANTS) - set(values.columns)
@@ -128,12 +130,11 @@ def load_air_hour(path):
 
 
 def download_weather(start, end):
-    """Hourly weather for central Seoul, cached with coverage for the requested period.
+    """Hourly weather for central Seoul from Open-Meteo (ERA5, free, CC BY 4.0).
 
-    Source: Open-Meteo historical weather API (ERA5 reanalysis, ~25 km grid), free and without an API key.
-    Weather data by Open-Meteo.com, licensed CC BY 4.0. Times are Seoul local time, like the pollution data.
-    wind_dir is where the wind comes FROM (270 = from the west); wind_speed in km/h; rain in mm per hour;
-    mixing_height (boundary layer height) in m = how high the air near the ground mixes.
+    The download is saved in data/raw/weather_seoul.csv and reused when it covers all hours.
+    wind_dir is where the wind comes from (270 = west). mixing_height is how high the
+    air near the ground mixes, in metres.
     """
     path = RAW / "weather_seoul.csv"
     start, end = pd.Timestamp(start), pd.Timestamp(end)
@@ -150,7 +151,7 @@ def download_weather(start, end):
 
     RAW.mkdir(parents=True, exist_ok=True)
     query = urllib.parse.urlencode({
-        "latitude": 37.5665,
+        "latitude": 37.5665,  # Seoul City Hall
         "longitude": 126.978,
         "timezone": "Asia/Seoul",
         "start_date": start.strftime("%Y-%m-%d"),
@@ -166,43 +167,9 @@ def download_weather(start, end):
 
 
 def load_raw():
-    """Load hourly readings, preferring annual-format files for any year they cover."""
-    air_quality = pd.read_csv(RAW / "Measurement_summary.csv")
-    air_quality = air_quality.rename(
-        columns={
-            "Measurement date": "time",
-            "Station code": "station",
-            "PM2.5": "PM25",
-        }
-    )
-    air_quality["time"] = pd.to_datetime(air_quality["time"])
-    air_quality = air_quality[["time", "station", *POLLUTANTS]]
-
-    measurement_info = pd.read_csv(
-        RAW / "Measurement_info.csv", usecols=[0, 1, 2, 4]
-    )
-    measurement_info.columns = ["time", "station", "item", "status"]
-    measurement_info["time"] = pd.to_datetime(measurement_info["time"])
-    measurement_info["item"] = (
-        "status_" + measurement_info["item"].map(ITEM_CODES)
-    )
-    status_by_item = measurement_info.pivot_table(
-        index=["time", "station"],
-        columns="item",
-        values="status",
-        aggfunc="max",
-    )
-
+    """Load all AIR_HOUR files and the station list."""
     stations = pd.read_csv(RAW / "Measurement_station_info.csv")
     stations.columns = ["station", "name", "address", "lat", "lon"]
-    items = pd.read_csv(RAW / "Measurement_item_info.csv")
-    items.columns = ["code", "item", "unit", "good", "normal", "bad", "very_bad"]
-    items["item"] = items["item"].replace({"PM2.5": "PM25"})
-    air_quality = air_quality.merge(
-        status_by_item.reset_index(),
-        on=["time", "station"],
-        how="left",
-    )
 
     annual_measurements = []
     annual_years = set()
@@ -222,25 +189,16 @@ def load_raw():
             raise ValueError(f"{air_hour_file} contains stations without metadata: {sorted(unknown_stations)}")
         annual_years.add(file_year)
         annual_measurements.append(annual_data)
-    if annual_measurements:
-        # Annual-format files are the authoritative source for their years.
-        air_quality = air_quality.loc[
-            ~air_quality["time"].dt.year.isin(annual_years)
-        ]
-        air_quality = pd.concat(
-            [air_quality, *annual_measurements],
-            ignore_index=True,
-            sort=False,
-        )
-    return air_quality, stations, items
+    if not annual_measurements:
+        raise FileNotFoundError(f"No AIR_HOUR_YYYY.csv files found in {RAW}")
+    return pd.concat(annual_measurements, ignore_index=True), stations
 
 
 def clean(df):
-    """Fill the full hourly grid and mark negative or instrument-flagged readings as missing.
+    """Give every station a row for every hour and blank out readings we cannot trust.
 
-    For each pollutant p, raw_p keeps the published value and p contains a
-    missing value when the reading is negative or its status is not zero.
-    fault_code is the highest status code reported during the hour.
+    A value is removed when it is negative or the instrument reported a problem (status not 0).
+    fault_code keeps the highest status code of the hour.
     """
     hours = pd.date_range(df["time"].min(), df["time"].max(), freq="h")
     grid = pd.MultiIndex.from_product(
@@ -258,11 +216,9 @@ def clean(df):
         [f"status_{pollutant}" for pollutant in POLLUTANTS]
     ].fillna(0)
     for pollutant in POLLUTANTS:
-        hourly[f"raw_{pollutant}"] = hourly[pollutant]
         hourly[pollutant] = hourly[pollutant].where(
             (hourly[pollutant] >= 0)
             & (status_values[f"status_{pollutant}"] == 0)
         )
     hourly["fault_code"] = status_values.max(axis=1).astype(int)
-    hourly["fault"] = hourly["fault_code"] > 0
     return hourly.drop(columns=status_values.columns)
