@@ -66,6 +66,28 @@ def load_geojson():
 
 
 @st.cache_data
+def district_centres():
+    """Centre (lon, lat) of each district's outline, so the warning icon sits in the middle of it."""
+    centres = {}
+    for f in load_geojson()["features"]:
+        ring = np.array(f["geometry"]["coordinates"][0])
+        x, y = ring[:, 0], ring[:, 1]
+        cross = x[:-1] * y[1:] - x[1:] * y[:-1]          # shoelace formula: area-weighted centre
+        area = cross.sum() / 2
+        centres[f["properties"]["name_eng"]] = (((x[:-1] + x[1:]) * cross).sum() / (6 * area),
+                                                ((y[:-1] + y[1:]) * cross).sum() / (6 * area))
+    return centres
+
+
+# Warning icon: a dark brown triangle with a light exclamation mark, drawn in palette colours.
+WARNING_SVG = (f"<svg class='icon' viewBox='0 0 24 24' aria-label='Warning'>"
+               f"<path d='M12 2.5 L23 21.5 H1 Z' fill='{UI['text']}' stroke='{UI['text']}' stroke-width='1.5' "
+               f"stroke-linejoin='round'/>"
+               f"<rect x='10.9' y='8.5' width='2.2' height='7' rx='1.1' fill='{UI['accent_text']}'/>"
+               f"<circle cx='12' cy='18.2' r='1.25' fill='{UI['accent_text']}'/></svg>")
+
+
+@st.cache_data
 def demo_readings():
     """Made-up hourly PM2.5 for 2019: winter/spring peaks, daily cycle, dust episodes, west-east offsets."""
     rng = np.random.default_rng(7)
@@ -206,7 +228,9 @@ st.markdown(f"""<style>
 /* Alert cards and the district value card: light tint with a data-coloured left edge */
 .card {{ background-color: {c['surface']}; border: 1px solid {c['border']}; border-left: 4px solid;
     border-radius: 10px; padding: 16px 18px; margin-bottom: 1rem; overflow: hidden; }}
-.alert-box {{ height: 150px; }}
+.alert-box {{ height: 150px; position: relative; }}
+.alert-box .icon {{ position: absolute; top: 14px; right: 14px; width: 30px; height: 30px; }}
+.alert-box.has-icon .title {{ padding-right: 36px; }}
 .card .title {{ font-size: 1.35rem; font-weight: 700; line-height: 1.3; color: {c['text']}; }}
 .card .big {{ font-size: 1.75rem; font-weight: 700; color: {c['text']}; }}
 .card .sub {{ font-size: 0.85rem; color: {c['text_muted']}; margin-top: 4px; }}
@@ -285,12 +309,12 @@ safe = view[view["alert"] != 1]
 LINE_CHARS = 55  # about what fits on one line of an alert card on a normal laptop screen
 
 
-def alert_box(column, edge, tint, title, sub, extra="", names=None):
+def alert_box(column, edge, tint, title, sub, extra="", names=None, icon=False):
     """One alert card: light `tint` background, left edge in `edge`. All three have the same height.
 
     `names`: districts to list. Line one gets as many as fit in about LINE_CHARS characters, line two
     says "and N more". Hovering over the list shows all of them. Hyphens become non-breaking hyphens
-    so a name like "Seongdong-gu" never splits.
+    so a name like "Seongdong-gu" never splits. `icon` puts the warning triangle in the top-right corner.
     """
     body = f"<div class='list'>{extra}</div>" if extra else ""
     if names:
@@ -303,7 +327,8 @@ def alert_box(column, edge, tint, title, sub, extra="", names=None):
         nb = lambda text: text.replace("-", chr(0x2011))
         body = (f"<div title='{', '.join(names)}'><div class='list'>{nb(', '.join(shown))}</div>"
                 + (f"<div class='more'>and {rest} more</div>" if rest else "") + "</div>")
-    column.markdown(f"<div class='card alert-box' style='border-left-color:{edge};background-color:{tint}'>"
+    column.markdown(f"<div class='card alert-box{' has-icon' if icon else ''}' "
+                    f"style='border-left-color:{edge};background-color:{tint}'>{WARNING_SVG if icon else ''}"
                     f"<div class='title'>{title}</div><div class='sub'>{sub}</div>{body}</div>",
                     unsafe_allow_html=True)
 
@@ -319,7 +344,7 @@ alert_box(a2, COLORS["normal"], TINT["normal"], f"{lead}: safe air quality in {l
 worst = view.loc[view["value"].idxmax()]
 detail = "measured" if ahead == 0 else f"{100 * worst['prob']:.0f}% chance of Bad air"
 alert_box(a3, UI["text_muted"], TINT["muted"], f"{lead}: worst district is {worst['name']}", target_txt,
-          f"{worst['value']:.0f} µg/m³ ({worst['band']}) · {detail}")
+          f"{worst['value']:.0f} µg/m³ ({worst['band']}) · {detail}", icon=True)
 
 # ---------- map ----------
 
@@ -335,6 +360,25 @@ with left:
         map_style="carto-positron", center={"lat": 37.565, "lon": 126.986}, zoom=9.8, opacity=0.85)
     fig.update_layout(margin=dict(l=0, r=0, t=0, b=0), height=560, showlegend=False, **PLOT_STYLE)
     fig.update_traces(marker_line_color=UI["surface"], marker_line_width=1)
+
+    # Warning icon in the middle of the most polluted district: a dark triangle with a light "!",
+    # all drawn as map shapes (map text can be hidden behind the basemap's own place names).
+    lon, lat = district_centres()[worst["name"]]
+    w, h = 0.022, 0.021                                    # about 1.9 km wide, 2.3 km tall at Seoul's latitude
+
+    def shape(name, points):
+        """A map polygon from points given relative to the icon: x in widths, y in heights."""
+        ring = [[lon + x * w, lat + y * h] for x, y in points]
+        return {"type": "Feature", "id": name, "properties": {}, "geometry": {"type": "Polygon", "coordinates": [ring + ring[:1]]}}
+
+    icon = {"type": "FeatureCollection", "features": [
+        shape("triangle", [(0, 0.62), (0.5, -0.38), (-0.5, -0.38)]),
+        shape("bar", [(-0.045, 0.30), (0.045, 0.30), (0.03, -0.08), (-0.03, -0.08)]),
+        shape("dot", [(-0.045, -0.15), (0.045, -0.15), (0.045, -0.26), (-0.045, -0.26)])]}
+    tip = f"Worst district: {worst['name']}, {worst['value']:.0f} µg/m³<extra></extra>"
+    fig.add_trace(go.Choroplethmap(geojson=icon, locations=["triangle", "bar", "dot"], z=[0, 1, 1], zmin=0, zmax=1,
+                                   colorscale=[[0, UI["text"]], [1, UI["accent_text"]]], showscale=False,
+                                   marker_opacity=1, marker_line_width=0, hovertemplate=tip))
     st.plotly_chart(fig, width="stretch", theme=None)
 with right:
     st.markdown("**Air-quality bands (PM2.5, µg/m³)**")
