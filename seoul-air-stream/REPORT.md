@@ -29,6 +29,18 @@ Pipeline steps
 
 Each training run creates its own folder within runs/. They include models/ and results/. The runs are saved, so we can compare the results of each setting.
 
+The app
+app.py is a Streamlit page for residents, built on top of the pipeline. It does not train anything. It reads the stream.sqlite database of a run (written by 3_stream.py) and shows the forecasts the way a user would see them. palette.py holds all colours of the page, and assets/seoul_districts.geojson holds the district outlines for the map.
+• Replay of 2019: the page takes today's date and the current hour in Seoul and shows the same moment in 2019, with the measured values and what the forecast said at that moment. It is not live data.
+• Model selector: in the header, users switch between three runs: no weather, past weather (default) and perfect weather. Perfect weather is the oracle run and is marked as a best case for comparison only. Each choice reads its own run folder.
+• Forecast for: Now, +1, +6, +12, +24 and +48 h, each with the day and hour it points to.
+• Alert cards: the number of districts with bad air (above 35 µg/m³, so Bad or Very bad), the number with safe air, and the worst district.
+• Map: the 25 districts coloured by the Korean PM2.5 bands Good (0–15), Normal (16–35), Bad (36–75) and Very bad (76 and above). Districts without a measurement are shown in grey as no data.
+• Your district: the measured PM2.5 of the last 48 hours together with the forecast, the band and advice on what to do.
+• Accuracy: per horizon, the typical error, the skill vs. persistence and how many Bad hours the forecast caught, taken from the run's 2019 results.
+
+For the app we use only the forecast values, not the alert model. The alert model catches more Bad hours, but its alerts often did not match the colour on the map: a district could be green and still have an alert. For a page people read in a few seconds, we chose one consistent number per district. The downside is that 24 and 48 hours ahead the forecast flattens peaks and rarely shows Bad air, which the accuracy section on the page states.
+
 ## Method choices
 One row per station and hour enable us to study both short-term dynamics and spatial propagation.
 Time-based split is neccessary, as a random split would disrupt the time-analysis and dynamics evolving over time and we would put correlated hours in training and test, which would tell too much through autocorrelation. The cycles within a year are essential for training, therefore we train, validate and test on full years. Train: 2010–2017, validate and tune the alert threshold: 2018, and test: 2019. The decision to cut at 2019 was the drastic change in pollution data due to COVID in 2020. We wanted to have enough datat before, so we moved the analysis forward and stop at 2019. 
@@ -68,6 +80,12 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe 6_patterns.py
 
 Steps 1 and 2 prepare the data and train a new run. Step 3 creates the predictions database that 4_evaluate.py reads, so you need it before a fresh evaluation. Other than that, the replay and dashboard are not part of the analysis. Steps 4–6 write the results and figures.
+
+The app is started with:
+
+.\.venv\Scripts\python.exe -m streamlit run app.py
+
+It needs the stream.sqlite of the three runs listed in app.py. This file is too large for Git, so steps 1–3 have to be run once for each weather setting first. Without it, the page shows made-up demo data in the same layout.
 
 ## Models and results
 Forecast models predict log(1 + PM2.5) for each station (district). The predictions are transformed back to µg/m³ for reporting. The alert models output the probability of exceeding 35 µg/m³, with the decision cut-off chosen on the validation year, not on test results.
