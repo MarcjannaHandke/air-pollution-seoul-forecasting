@@ -1,5 +1,15 @@
 Seoul Air Stream: project report
 
+**Team LMH:** Lucia Maria Welther, Hnin Wutt Yee Aung, Marcjanna Maria Handke.
+
+| Member | Role |
+|---|---|
+| Lucia Maria Welther | Idea and dataset. Wrote the main code (data pipeline, models, evaluation). Ran the full pipeline. |
+| Hnin Wutt Yee Aung | Ran the pipeline. Prepared the references, the paper and the report. |
+| Marcjanna Maria Handke | Demo video, presentation slides and the presentation. |
+
+Both Lucia and Hnin ran the pipeline. The final results come from Lucia's run, which the team chose as the final version.
+
 ## Why we chose air pollution
 Living in Seoul, checking the weather app in the moring has become a routine. From the experience of an exchange student the weather in Seoul could be super cold on one day and 15 degrees warmer on the next. But next to the temerature we also noticed the fine dust prediction. This was rather new, as these levels were never an issue in my home country. Fine dust is not an abstract topic here. It decides whether you wear a mask and whether a nice spring day actually feels nice.
 That is why we wanted to work on air pollution. It is something that affects us every day, and we wanted to understand the number on the app a bit better.
