@@ -2,8 +2,8 @@
 
 UI colours are warm and neutral and never red, green or blue. The data colours are reserved for
 air-quality information: map fills, legend swatches, the edge of cards and their light tinted
-background (TINT), and the Bad zone in the district chart. Add any new colour here, never as a hex code
-in app.py.
+background (TINT), and the Bad zone in the district chart. "nodata" is the grey for districts without a
+value. Add any new colour here, never as a hex code in app.py.
 """
 
 UI = {
@@ -21,7 +21,9 @@ UI = {
 DATA = {
     "good": "#7BA7D9",     # Good, 0-15 (blue)
     "normal": "#6FBF8E",   # Normal, 16-35 (green)
-    "bad": "#E3965F",      # Bad, 36 and above (orange-red)
+    "bad": "#E3965F",      # Bad, 36-75 (orange-red)
+    "very_bad": "#B5533C", # Very bad, 76 and above (deep terracotta)
+    "nodata": "#C9C0AF",   # No measurement for that hour (light warm grey, not a band)
 }
 
 
@@ -35,6 +37,7 @@ def rgba(hex_color, alpha):
 # Light backgrounds for cards, made from the colour of their left edge (no new colours).
 TINT = {
     "bad": rgba(DATA["bad"], 0.18),            # light peach
+    "very bad": rgba(DATA["very_bad"], 0.18),  # light terracotta
     "normal": rgba(DATA["normal"], 0.18),      # light mint
     "good": rgba(DATA["good"], 0.18),          # light sky
     "muted": rgba(UI["text_muted"], 0.18),     # light brown-beige

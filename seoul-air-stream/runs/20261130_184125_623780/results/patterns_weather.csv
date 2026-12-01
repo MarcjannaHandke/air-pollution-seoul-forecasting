@@ -1,0 +1,19 @@
+,,pm25_vs_month_average_percent
+wind_direction,N,-2.7084396706802756
+wind_direction,NE,-11.04590996822803
+wind_direction,E,-8.50829483713446
+wind_direction,SE,6.432847112173597
+wind_direction,S,11.112095471124771
+wind_direction,SW,13.702480483995517
+wind_direction,W,9.54953572290212
+wind_direction,NW,-14.299069118267644
+wind_speed_kmh,"(-0.001, 5.0]",17.80823815979627
+wind_speed_kmh,"(5.0, 6.9]",11.161452494367017
+wind_speed_kmh,"(6.9, 9.1]",3.172635380096732
+wind_speed_kmh,"(9.1, 13.0]",-7.946464077371914
+wind_speed_kmh,"(13.0, 51.3]",-24.947619255496615
+mixing_height_m,"(9.999, 50.0]",24.444308793598445
+mixing_height_m,"(50.0, 210.0]",7.362420581584619
+mixing_height_m,"(210.0, 450.0]",-7.9158406638636745
+mixing_height_m,"(450.0, 800.0]",-10.935489025455242
+mixing_height_m,"(800.0, 3450.0]",-13.249364412563478
