@@ -1,5 +1,12 @@
 Seoul Air Stream: project report
 
+## Team and responsibilities
+The team is Lucia Maria Welther, Hnin Wutt Yee Aung and Marcjanna Maria Handke. We planned the project, set its structure and ran the first tests on the data and models together. Once the method was settled, we split the work:
+• Lucia - Data pipeline and forecasting: preparation, features, model training, evaluation, figures and pattern analysis 
+• Marcjanna - Streamlit app, presentation and live demo 
+• Hnin - Paper
+• Lucia & Marcjanna - Report, with each of us writing up the parts of the code we built
+
 ## Why we chose air pollution
 Living in Seoul, checking the weather app in the moring has become a routine. From the experience of an exchange student the weather in Seoul could be super cold on one day and 15 degrees warmer on the next. But next to the temerature we also noticed the fine dust prediction. This was rather new, as these levels were never an issue in my home country. Fine dust is not an abstract topic here. It decides whether you wear a mask and whether a nice spring day actually feels nice.
 That is why we wanted to work on air pollution. It is something that affects us every day, and we wanted to understand the number on the app a bit better.
@@ -8,6 +15,7 @@ We used hourly PM2.5 readings from Seoul's 25 district stations. We spilt the pr
 1.  Explore the data. How does pollution change with the seasons? What do the worst episodes look like? Do neighbouring districts move together? How are other pollutants and the weather related to PM2.5?
 2.  Try to forecast it. Can we predict the PM2.5 value, or the chance of "Bad" air, 1, 6, 12, 24 and 48 hours ahead? How much does the weater affect the quality of prediction?
 3.  Compare results.
+
 
 ## How the project is set up
 The project is a pipeline of six numbered scripts. Each script performs one step, saving its output, and the next script reads it from there. The logic all these files need to access is stored in the folder seoulair, so the scripts stay short and no code is duplicated.
@@ -94,3 +102,33 @@ Metrics:
 • Skill vs. persistence: relative MAE reduction compared with the "same as now" baseline.
 • Precision, recall, F1: alert performance.
 • Calibration: agreement between predicted probabilities and the observed frequency of Bad air.
+
+## Implementation results by team member
+
+Lucia: forecasting pipeline
+• Built the seoulair package (data.py, features.py, models.py, style.py) and the scripts 1_prepare.py to 6_patterns.py.
+• Prepared hourly PM2.5 data for 25 district stations (2010–2019): cleaned, gap-filled for at most six hours and stored as Parquet.
+• Trained LightGBM forecast and alert models for 5 horizons (1, 6, 12, 24, 48 h) in 3 weather settings: no weather, past weather and perfect weather (oracle).
+• Result: on the 2019 test year LightGBM beats persistence at every horizon. MAE in µg/m³ and skill vs. persistence:
+
+| Horizon | Persistence | No weather | Past weather | Perfect weather |
+|---|---|---|---|---|
+| 1 h | 3.13 | 3.00 (+4%) | 2.99 (+4%) | 2.99 (+4%) |
+| 6 h | 7.80 | 7.17 (+8%) | 6.88 (+12%) | 6.43 (+18%) |
+| 12 h | 10.26 | 9.27 (+10%) | 8.86 (+14%) | 7.90 (+23%) |
+| 24 h | 12.64 | 11.02 (+13%) | 10.73 (+15%) | 8.71 (+31%) |
+| 48 h | 15.77 | 12.07 (+23%) | 12.12 (+23%) | 9.56 (+39%) |
+
+  Past weather helps most at 6–24 h. The perfect-weather run shows how much more would be possible with an accurate weather forecast, especially at 24 and 48 h.
+• Alerts (past weather): the alert model reaches F1 0.90 at 1 h, 0.72 at 6 h and 0.54 at 24 h. At 24 h it catches 65% of Bad hours, while the forecast value alone catches only 23%.
+
+Marcjanna: app and demo
+• Built app.py and palette.py, and the district map from assets/seoul_districts.geojson.
+• Features: replay of the current moment in 2019, model selector across the 3 runs, forecast horizon selector, alert cards, a map coloured by the Korean PM2.5 bands, a district view with the last 48 hours, forecast and advice, and an accuracy section per horizon.
+• Result: a working Streamlit page that reads each run's stream.sqlite and falls back to demo data when it is missing. Presentation and live demo of the project.
+
+Hnin: paper
+• Wrote a short conference-style paper that gives a high-level overview of the project's main ideas, design and implementation. The report covers the technical details instead.
+• Structure: abstract, introduction, data (pollution data, weather data, time split), method(features, missing values, models, metrics), experimental setup, results, discussion, conclusion (summary, contributions and future work), references.
+• Result: a short paper that sums up the project for readers who don't need the code-level detail in this report.
+
