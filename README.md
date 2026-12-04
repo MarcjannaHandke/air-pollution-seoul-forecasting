@@ -30,9 +30,9 @@ On the 2019 test year, **LightGBM beats the persistence baseline at every horizo
 - **Pollution sweeps across Seoul from west to east.** Western districts (Gangseo, Yangcheon, Guro) change before the eastern ones (Gangdong, Songpa, Jungnang).
 - **Calm, shallow air traps fine dust and strong wind clears it.** Low wind speed and a low mixing height go with higher PM2.5. So do winds from the south and south-west.
 
-![Forecast skill by horizon](runs/20261130_184125_623780/results/figures/fig2_forecast_vs_horizon.png)
+![Forecast skill by horizon](seoul-air-stream/runs/20261130_184125_623780/results/figures/fig2_forecast_vs_horizon.png)
 
-![Pollution moves from west to east](runs/20261130_184125_623780/results/figures/fig4_west_to_east.png)
+![Pollution moves from west to east](seoul-air-stream/runs/20261130_184125_623780/results/figures/fig4_west_to_east.png)
 
 ## The app
 
@@ -58,7 +58,7 @@ A Streamlit page for Seoul residents, built on top of the forecasting pipeline:
 
 **Time split:** train 2010–2017, validate (and tune the alert cut-off) 2018, test 2019. The data stops before 2020 because COVID changed pollution levels sharply.
 
-![PM2.5 timeline 2010–2019](runs/20261130_184125_623780/results/figures/fig1_timeline.png)
+![PM2.5 timeline 2010–2019](seoul-air-stream/runs/20261130_184125_623780/results/figures/fig1_timeline.png)
 
 ## Methodology
 
@@ -70,7 +70,7 @@ A Streamlit page for Seoul residents, built on top of the forecasting pipeline:
 - **Three weather settings:** no weather, past weather (up to the current hour), and perfect weather (an oracle that uses the actual weather of the target hour, as an upper bound).
 - **Metrics:** MAE, RMSE and skill vs persistence for forecasts. Precision, recall, F1 and calibration for alerts.
 
-![What the model relies on at each horizon](runs/20261130_184125_623780/results/figures/fig3_what_the_model_uses.png)
+![What the model relies on at each horizon](seoul-air-stream/runs/20261130_184125_623780/results/figures/fig3_what_the_model_uses.png)
 
 ## Repository structure
 
@@ -96,6 +96,7 @@ A Streamlit page for Seoul residents, built on top of the forecasting pipeline:
 Python 3.10–3.12. Download the yearly `AIR_HOUR_YYYY.csv` files from [Seoul Open Data Plaza](https://data.seoul.go.kr/dataList/OA-15526/S/1/datasetView.do) into `data/raw/` first. They're too large for GitHub.
 
 ```bash
+cd seoul-air-stream
 python -m venv .venv
 # Windows: .venv\Scripts\activate   macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
@@ -119,7 +120,7 @@ Python · pandas · NumPy · LightGBM · scikit-learn · Streamlit · Plotly · 
 
 ## Team
 
-This was a team project by three students. We planned the project, its structure and the first experiments together, then split the work between the forecasting pipeline, the Streamlit app and live demo, and the written paper. See [REPORT.md](REPORT.md) for details.
+This was a team project by three students. We planned the project, its structure and the first experiments together, then split the work between the forecasting pipeline, the Streamlit app and live demo, and the written paper. See [REPORT.md](seoul-air-stream/REPORT.md) for details.
 
 ---
 *Data: Seoul Open Data Plaza (Seoul Metropolitan Government), Air Pollution in Seoul (Kaggle), Open-Meteo (ERA5, CC BY 4.0).*
